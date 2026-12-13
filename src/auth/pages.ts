@@ -13,6 +13,7 @@ const STYLE = `
   body { font: 16px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1.25rem; }
   .card { border: 1px solid #8884; border-radius: 12px; padding: 1.5rem; }
   h1 { font-size: 1.35rem; margin: 0 0 .75rem; }
+  h2 { font-size: 1.05rem; margin: 1.25rem 0 .4rem; }
   .muted { opacity: .75; font-size: .9rem; }
   .warn { background: #f5a62322; border-left: 3px solid #f5a623; padding: .5rem .75rem; border-radius: 4px; }
   ul.scopes { font-size: .8rem; word-break: break-all; padding-left: 1.1rem; }
@@ -83,6 +84,33 @@ export function homePage(origin: string, apiEnv: ApiEnvironment): Response {
 <p>Remote MCP server for eBay's REST and GraphQL APIs (${apiEnv}). Each person signs in with their own eBay account.</p>
 <p>Add this URL as a custom connector in claude.ai (Settings &gt; Connectors &gt; Add custom connector):</p>
 <p><code>${escapeHtml(mcpUrl)}</code></p>`), {
+    headers: { "Content-Type": "text/html; charset=utf-8" },
+  });
+}
+
+/**
+ * Privacy policy for the eBay RuName ("Your privacy policy URL"): https://<worker>/privacy
+ * Describes what this server actually stores. Review it before relying on it.
+ */
+export function privacyPage(origin: string): Response {
+  const host = escapeHtml(new URL(origin).host);
+  return new Response(layout("Privacy policy", `
+<h1>Privacy policy</h1>
+<p class="muted">${host}</p>
+<p>This service is a connector (an MCP server) that lets AI assistants such as Claude call eBay's APIs on your behalf, after you sign in to eBay and approve access.</p>
+<h2>What we store</h2>
+<ul>
+  <li><strong>Your eBay username</strong>, to identify your connection.</li>
+  <li><strong>eBay OAuth tokens</strong> (an access token and a refresh token) issued when you approve access. They are stored encrypted on Cloudflare and used only to make the eBay API calls your AI assistant requests.</li>
+  <li><strong>Connection records</strong> for the apps you connect (for example claude.ai): an app ID and the tokens that app uses to reach this service.</li>
+</ul>
+<p>We don't store your eBay password (eBay handles sign-in), and we don't store the content of eBay API responses. Responses pass through to your AI assistant and aren't kept.</p>
+<h2>How it's used and shared</h2>
+<p>Your data is used only to run this connector. We don't sell it or share it with anyone, except that requests go to eBay's APIs and the service runs on Cloudflare's infrastructure, which may keep standard operational logs (such as request times and URLs). eBay API data you request is sent to the AI assistant you connected, under that assistant's own terms.</p>
+<h2>Retention and removal</h2>
+<p>Tokens expire on their own. eBay refresh tokens last up to about 18 months, and connections that go unused expire. To remove access at any time, disconnect the connector in your AI assistant, and revoke this app in your eBay account under Account settings &gt; Permissions (third-party app access).</p>
+<h2>Contact</h2>
+<p>Questions about this policy: contact the operator of ${host}.</p>`), {
     headers: { "Content-Type": "text/html; charset=utf-8" },
   });
 }

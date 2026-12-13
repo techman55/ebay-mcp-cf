@@ -26,7 +26,7 @@ import {
   type EbayOAuthConfig,
   type EbayProps,
 } from "./ebay-oauth.js";
-import { consentPage, homePage, messagePage } from "./pages.js";
+import { consentPage, homePage, messagePage, privacyPage } from "./pages.js";
 
 type EnvWithOAuth = Env & { OAUTH_PROVIDER: OAuthHelpers };
 
@@ -77,6 +77,11 @@ async function handleCallback(req: Request, env: EnvWithOAuth, config: EbayOAuth
   const oauth = env.OAUTH_PROVIDER;
   const url = new URL(req.url);
 
+  // "Not now" on eBay's consent screen sends the user to the declined URL, possibly without state
+  if (!url.searchParams.get("code") && !url.searchParams.get("state")) {
+    return messagePage("eBay sign-in cancelled", "You didn't grant access on eBay, so nothing was connected. Close this window, and connect again from your app if you change your mind.", 200);
+  }
+
   // Validates the state and its browser-binding cookie; single use
   const { request: original, headers } = await oauth.finishUpstream(req);
 
@@ -117,6 +122,9 @@ export const ebayAuthHandler: ExportedHandler<Env> = {
 
     if (url.pathname === "/" && req.method === "GET") {
       return homePage(url.origin, findApiEnvironmentByValue(env.EBAY_API_ENV));
+    }
+    if (url.pathname === "/privacy" && req.method === "GET") {
+      return privacyPage(url.origin);
     }
 
     const isAuthorize = url.pathname === "/authorize" && (req.method === "GET" || req.method === "POST");

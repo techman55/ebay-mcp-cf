@@ -63,10 +63,11 @@ For **each** keyset (Production, then Sandbox):
 2. Under **Get a Token from eBay via Your Application**, click **Add eBay Redirect URL**.
 3. Fill in:
    - **Display Title**: what users see on eBay's consent screen.
-   - **Privacy Policy URL**: required by eBay.
+   - **Privacy Policy URL**: required by eBay. The Worker serves one at `https://<worker>/privacy` (for production, `https://ebay-mcp.techman.dev/privacy`). Review it, or point eBay at your own.
    - **Your auth accepted URL**: the `/callback` URL from the table.
    - **Your auth declined URL**: the same `/callback` URL. The Worker shows a "sign-in cancelled" page.
-   - Make sure the redirect is **OAuth Enabled** (not "Auth'n'auth").
+   - Make sure the redirect is set to **OAuth**, not "Auth'n'auth". The sign-in URL shown for it should start with `https://auth.ebay.com/oauth2/authorize`, not `signin.ebay.com/ws/eBayISAPI.dll`.
+   - **Select OAuth Scopes** only affects eBay's preview and test link. The Worker sends its own list from `EBAY_SCOPES`, but tick the same scopes so the preview matches.
 4. **Save**, then copy the **RuName** string shown in the list. That's your `EBAY_RUNAME`.
 
 > eBay only enables a Production keyset after you either subscribe to **Marketplace Account Deletion** notifications or apply for an exemption (developer.ebay.com > Alerts & Notifications). Sandbox keysets don't need this.

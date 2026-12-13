@@ -312,6 +312,15 @@ async function main() {
       assert.equal(prm.resource, `${origin}/mcp`);
     });
 
+    await step("privacy page and eBay 'Not now' page render", async () => {
+      const privacy = await fetch(`${origin}/privacy`);
+      assert.equal(privacy.status, 200);
+      assert.match(await privacy.text(), /Privacy policy/);
+      const declined = await fetch(`${origin}/callback`);
+      assert.equal(declined.status, 200);
+      assert.match(await declined.text(), /sign-in cancelled/);
+    });
+
     const clientId = await registerClient(origin);
     let alice, bob;
     await step("two different eBay users sign in through the same client (DCR)", async () => {
