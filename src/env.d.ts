@@ -14,6 +14,14 @@ interface EbaySecretsAndOptions {
   /** "true" allows write calls (non-GET REST, GraphQL mutations) in production; sandbox always allows them */
   EBAY_ALLOW_WRITES?: string;
 
+  /**
+   * Sharing one eBay OAuth RuName with another app: eBay callbacks that aren't this server's
+   * own sign-ins are forwarded here (that app's callback URL), query string intact.
+   */
+  EBAY_FORWARD_CALLBACK_URL?: string;
+  /** Where to forward that app's declined ("Not now") callbacks; defaults to EBAY_FORWARD_CALLBACK_URL */
+  EBAY_FORWARD_DECLINED_URL?: string;
+
   // Optional vars, mainly for testing
   /** Cap the MCP access token lifetime (seconds, min 60) to exercise refresh */
   MCP_ACCESS_TOKEN_TTL_SECONDS?: string;

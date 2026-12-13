@@ -72,6 +72,16 @@ For **each** keyset (Production, then Sandbox):
 
 > eBay only enables a Production keyset after you either subscribe to **Marketplace Account Deletion** notifications or apply for an exemption (developer.ebay.com > Alerts & Notifications). Sandbox keysets don't need this.
 
+### Sharing one OAuth RuName with another app
+
+eBay may let a keyset have only one OAuth-enabled RuName. If another app already uses it (here, Neil Item Lister at `neil.jackhubbard.com`), this server can share it:
+
+1. Set that RuName's **accepted URL** and **declined URL** to `https://ebay-mcp.techman.dev/callback`.
+2. Set `EBAY_RUNAME` to that same RuName.
+3. Keep `EBAY_FORWARD_CALLBACK_URL` (the other app's callback) and `EBAY_FORWARD_DECLINED_URL` in `wrangler.jsonc`.
+
+Every eBay `state` this server creates starts with `mcp.`. A callback with that prefix is handled here; any other callback is 302-redirected to the other app's URL with eBay's query string (`code`, `state`, …) untouched. The other app keeps working unchanged: it still exchanges the code with the same RuName as `redirect_uri`. Its sign-ins now pass through this Worker, so they depend on it being up.
+
 ### 2. Choose scopes
 
 `EBAY_SCOPES` in `wrangler.jsonc` (space-separated) is what users are asked to grant. Every scope must be enabled on your keyset: the **User Tokens** page lists them under "OAuth Scopes". Otherwise eBay rejects the sign-in with `invalid_scope`. `https://api.ebay.com/oauth/api_scope/commerce.identity.readonly` is always added, because the Worker needs it to read the username.

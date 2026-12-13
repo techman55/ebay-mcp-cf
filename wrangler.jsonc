@@ -27,6 +27,12 @@
     // "true": allow write calls on production eBay (POST/PUT/DELETE/PATCH REST calls and
     // GraphQL mutations). Set to "false" to make production read-only (GET / GraphQL query).
     "EBAY_ALLOW_WRITES": "true",
+    // Sharing the keyset's OAuth RuName with Neil Item Lister: point that RuName's accepted and
+    // declined URLs at https://ebay-mcp.techman.dev/callback. This server keeps its own sign-ins
+    // (state starts with "mcp.") and forwards every other eBay callback to these URLs unchanged.
+    // Harmless when this server has a RuName to itself (nothing else arrives to forward).
+    "EBAY_FORWARD_CALLBACK_URL": "https://neil.jackhubbard.com/api/auth/ebay/callback",
+    "EBAY_FORWARD_DECLINED_URL": "https://neil.jackhubbard.com",
     // Space-separated eBay OAuth scopes users are asked to grant. Every scope must be enabled
     // on your eBay keyset (developer.ebay.com > Application Keys > User Tokens), or eBay
     // rejects the sign-in with invalid_scope. commerce.identity.readonly is always added.

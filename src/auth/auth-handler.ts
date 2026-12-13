@@ -32,6 +32,13 @@ type EnvWithOAuth = Env & { OAUTH_PROVIDER: OAuthHelpers };
 
 const REMEMBER_CONSENT_SECONDS = 30 * 24 * 60 * 60;
 
+/**
+ * Marks the eBay `state` values this server creates. eBay allows one OAuth RuName per keyset,
+ * so another app on the same keyset can share the RuName: callbacks whose state lacks this
+ * prefix aren't ours and get forwarded to EBAY_FORWARD_CALLBACK_URL (see handleCallback).
+ */
+export const STATE_PREFIX = "mcp.";
+
 function remember(env: Env) {
   return { secret: env.COOKIE_ENCRYPTION_KEY, maxAgeSeconds: REMEMBER_CONSENT_SECONDS };
 }
@@ -39,7 +46,7 @@ function remember(env: Env) {
 /** Redirect to eBay's sign-in with a state that carries (a handle to) the approved MCP request */
 async function redirectToEbay(oauth: OAuthHelpers, config: EbayOAuthConfig, request: AuthRequest, headers?: Headers): Promise<Response> {
   const upstream = await oauth.beginUpstream(request, { headers });
-  upstream.headers.set("Location", buildAuthorizeUrl(config, upstream.state));
+  upstream.headers.set("Location", buildAuthorizeUrl(config, STATE_PREFIX + upstream.state));
   upstream.headers.set("Cache-Control", "no-store");
   return new Response(null, { status: 302, headers: upstream.headers });
 }
@@ -73,17 +80,46 @@ async function handleAuthorizePost(req: Request, env: EnvWithOAuth, config: Ebay
   return redirectToEbay(oauth, config, approved.request, approved.headers);
 }
 
+/**
+ * A callback from eBay that belongs to another app sharing this RuName: send the browser on to
+ * that app's own callback (or declined) URL with eBay's query string untouched. The other app
+ * exchanges the code itself, with the same RuName as redirect_uri, exactly as if eBay had sent
+ * the user straight there. Targets come only from config, never from the request.
+ */
+function forwardForeignCallback(url: URL, env: Env): Response | null {
+  const declined = !url.searchParams.get("code");
+  const target = (declined ? env.EBAY_FORWARD_DECLINED_URL : undefined) || env.EBAY_FORWARD_CALLBACK_URL;
+  if (!target) {return null;}
+  const forward = new URL(target);
+  url.searchParams.forEach((value, key) => forward.searchParams.set(key, value));
+  return new Response(null, {
+    status: 302,
+    headers: { "Location": forward.toString(), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
+  });
+}
+
 async function handleCallback(req: Request, env: EnvWithOAuth, config: EbayOAuthConfig): Promise<Response> {
   const oauth = env.OAUTH_PROVIDER;
   const url = new URL(req.url);
+  const state = url.searchParams.get("state");
+
+  // Not one of our sign-ins: hand it to the app that shares the RuName, if configured
+  if (state && !state.startsWith(STATE_PREFIX)) {
+    const forwarded = forwardForeignCallback(url, env);
+    if (forwarded) {return forwarded;}
+  }
 
   // "Not now" on eBay's consent screen sends the user to the declined URL, possibly without state
-  if (!url.searchParams.get("code") && !url.searchParams.get("state")) {
+  if (!url.searchParams.get("code") && !state) {
     return messagePage("eBay sign-in cancelled", "You didn't grant access on eBay, so nothing was connected. Close this window, and connect again from your app if you change your mind.", 200);
   }
 
-  // Validates the state and its browser-binding cookie; single use
-  const { request: original, headers } = await oauth.finishUpstream(req);
+  // Strip our marker, then validate the state and its browser-binding cookie (single use)
+  const ownUrl = new URL(req.url);
+  if (state?.startsWith(STATE_PREFIX)) {
+    ownUrl.searchParams.set("state", state.slice(STATE_PREFIX.length));
+  }
+  const { request: original, headers } = await oauth.finishUpstream(new Request(ownUrl, req));
 
   const code = url.searchParams.get("code");
   if (!code || url.searchParams.get("error")) {

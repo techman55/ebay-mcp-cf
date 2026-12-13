@@ -180,7 +180,7 @@ async function signIn(origin, clientId, ebayCode, mock, apiEnv) {
   assert.equal(ebayAuthorize.searchParams.get("response_type"), "code");
   assert.ok(ebayAuthorize.searchParams.get("scope").includes("https://api.ebay.com/oauth/api_scope/commerce.identity.readonly"));
   const ebayState = ebayAuthorize.searchParams.get("state");
-  assert.ok(ebayState);
+  assert.ok(ebayState?.startsWith("mcp."), "our eBay state carries the mcp. marker");
 
   // 3. state replayed from another browser (no cookie) is refused
   const forged = await fetch(`${origin}/callback?state=${encodeURIComponent(ebayState)}&code=${ebayCode}`, { redirect: "manual" });
@@ -298,7 +298,11 @@ async function main() {
   const script = join(outdir, "index.js");
 
   console.log("\nSandbox worker (forced MCP access-token TTL = 60s)");
-  const sb = await startWorker(script, "sandbox", { MCP_ACCESS_TOKEN_TTL_SECONDS: "60" });
+  const sb = await startWorker(script, "sandbox", {
+    MCP_ACCESS_TOKEN_TTL_SECONDS: "60",
+    EBAY_FORWARD_CALLBACK_URL: "https://other-app.example/api/auth/ebay/callback",
+    EBAY_FORWARD_DECLINED_URL: "https://other-app.example/",
+  });
   const { origin, mock } = sb;
   try {
     await step("unauthenticated /mcp gets 401 + OAuth discovery", async () => {
@@ -319,6 +323,19 @@ async function main() {
       const declined = await fetch(`${origin}/callback`);
       assert.equal(declined.status, 200);
       assert.match(await declined.text(), /sign-in cancelled/);
+    });
+
+    await step("shared RuName: another app's eBay callbacks are forwarded untouched", async () => {
+      const ok = await fetch(`${origin}/callback?state=neil-state-123&code=v%5E1.1%23abc&expires_in=299`, { redirect: "manual" });
+      assert.equal(ok.status, 302);
+      const to = new URL(ok.headers.get("location"));
+      assert.equal(`${to.origin}${to.pathname}`, "https://other-app.example/api/auth/ebay/callback");
+      assert.equal(to.searchParams.get("state"), "neil-state-123");
+      assert.equal(to.searchParams.get("code"), "v^1.1#abc");
+      assert.equal(to.searchParams.get("expires_in"), "299");
+      const declined = await fetch(`${origin}/callback?state=neil-state-123`, { redirect: "manual" });
+      assert.equal(declined.headers.get("location"), "https://other-app.example/?state=neil-state-123");
+      assert.equal(mock.state.calls.tokenCode, 0, "no code exchange for forwarded callbacks");
     });
 
     const clientId = await registerClient(origin);
