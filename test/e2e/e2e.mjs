@@ -81,6 +81,10 @@ function createMockEbay(apiEnv) {
     if (host === "api.ebay.com" && url.pathname.startsWith("/developer/mcp/v1/search/")) {
       const { user } = bearerUser(req);
       if (!user) {return json({ errors: [{ errorId: 1001 }] }, 401);}
+      if (decodeURIComponent(url.pathname).endsWith("/Broken Spec")) {
+        // what eBay's lookup currently returns for e.g. Browse API
+        return new Response(`Failed to get operation=[${url.searchParams.get("operationId")}] from specTitle=[Broken Spec]`, { status: 400 });
+      }
       return json({
         openapi: "3.0.0",
         info: { title: "Account v1 API", version: "1" },
@@ -456,6 +460,17 @@ async function main() {
       const r = await client.callTool(accountCall());
       assert.ok(!r.isError, text(r));
       assert.equal(JSON.parse(text(r)).sellerAccountOf, "alice_seller");
+    });
+    await step("spec lookup failure: call goes through unvalidated, with a note", async () => {
+      const r = await client.callTool({ name: "call_ebay_api", arguments: { url: `https://api.ebay.com${ACCOUNT_PATH}`, method: "GET", specTitle: "Broken Spec", operationId: "getPrivileges" } });
+      assert.ok(!r.isError, text(r));
+      assert.match(text(r), /not pre-validated/);
+      assert.match(text(r), /alice_seller/);
+    });
+    await step("spec lookup failure doesn't bypass the write block", async () => {
+      const r = await client.callTool({ name: "call_ebay_api", arguments: { url: `https://api.ebay.com${ACCOUNT_PATH}`, method: "POST", specTitle: "Broken Spec", operationId: "x" } });
+      assert.equal(r.isError, true);
+      assert.match(text(r), /Method POST is not supported in production/);
     });
     await step("production write block: REST POST refused before any request", async () => {
       const before = prod.mock.state.calls.api.length;

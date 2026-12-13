@@ -6,7 +6,7 @@ import { z, type ZodTypeAny } from "zod";
 import { RECALL_SPEC_BY_PROMPT_URL, RECALL_SPEC_WITH_FIELD_URL, allowedCallingMethods } from "../constant/constants.js";
 import { formatUrl, queryAndParseOpenApiDoc } from "../helper/openapi-helper.js";
 import { validateRequestParameters as validateRequestParametersFromHelper } from "../helper/validation-helper.js";
-import { buildHeadersFromInput, buildFinalUrl, replaceDomainNameByEnvironment, formatHttpError, makeEbayRequest, toolErrorResult } from "../helper/http-helper.js";
+import { buildHeadersFromInput, buildFinalUrl, replaceDomainNameByEnvironment, formatHttpError, makeEbayRequest, toolErrorResult, EbayHttpError } from "../helper/http-helper.js";
 import { DiscoveryUnavailableError, type EbayContext } from "../helper/ebay-context.js";
 import { logger } from "../helper/logger.js";
 
@@ -150,6 +150,9 @@ function registerInvokeApiTool(server: McpServer, ctx: EbayContext): void {
         try {
           // query and parse apiSpec by specTitle and operationId
           const openApiDoc = await queryAndParseOpenApiDoc(ctx, input.specTitle, input.operationId, RECALL_SPEC_WITH_FIELD_URL);
+          if (!openApiDoc?.paths || Object.keys(openApiDoc.paths).length === 0) {
+            throw new EbayHttpError(200, "OK", "Spec service returned no usable spec", RECALL_SPEC_WITH_FIELD_URL);
+          }
 
           // Validate req parameters against OpenAPI spec
           const reqParamValidation = validateRequestParametersFromHelper(ctx.apiEnv, replacedDomainUrl, openApiDoc, input.method, {
@@ -168,11 +171,19 @@ function registerInvokeApiTool(server: McpServer, ctx: EbayContext): void {
             };
           }
         } catch (error) {
-          // Sandbox only: eBay's production-only spec service may refuse sandbox tokens.
-          // Skip spec validation rather than blocking the sandbox call.
-          if (!(error instanceof DiscoveryUnavailableError)) {throw error;}
-          logger.warn("Spec validation skipped: discovery service unavailable for sandbox token");
-          notice = "Note: request was not validated against the OpenAPI spec (eBay's spec service does not accept sandbox tokens).\n\n";
+          // Pre-validation is optional: eBay validates the request itself. If eBay's spec service
+          // can't supply the spec (it may not accept sandbox tokens, and its lookup by
+          // specTitle/operationId can fail outright), make the call unvalidated instead of failing.
+          // A 401 for the user's own token (EbayReauthError) still ends the call.
+          if (error instanceof DiscoveryUnavailableError) {
+            logger.warn("Spec validation skipped: discovery service unavailable for sandbox token");
+            notice = "Note: request was not validated against the OpenAPI spec (eBay's spec service does not accept sandbox tokens).\n\n";
+          } else if (error instanceof EbayHttpError) {
+            logger.warn(`Spec validation skipped: spec lookup failed (HTTP ${error.status}) for ${input.specTitle}/${input.operationId}`);
+            notice = "Note: request was not pre-validated (eBay's spec service could not return this operation's spec).\n\n";
+          } else {
+            throw error;
+          }
         }
 
         const resp = await makeEbayRequest(ctx, {
