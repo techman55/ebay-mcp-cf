@@ -86,7 +86,7 @@ Every eBay `state` this server creates starts with `mcp.`. A callback with that 
 
 `EBAY_SCOPES` in `wrangler.jsonc` (space-separated) is what users are asked to grant. Every scope must be enabled on your keyset: the **User Tokens** page lists them under "OAuth Scopes". Otherwise eBay rejects the sign-in with `invalid_scope`. `https://api.ebay.com/oauth/api_scope/commerce.identity.readonly` is always added, because the Worker needs it to read the username.
 
-The defaults are full read/write seller scopes (Inventory, Account, Fulfillment, Marketing, plus Analytics read-only and Finances), matching `EBAY_ALLOW_WRITES="true"`. If you make production read-only, the `.readonly` variants are enough. Sandbox and production use the same scope URLs.
+Production requests every scope enabled on the keyset (49 of them, copied from the portal's **Select OAuth Scopes** sign-in URL). The keyset has no `buy.*` scopes, so buyer-side data such as the watchlist (`buy.watchlist`) isn't available. Request those from eBay for the keyset, then add them here. The easiest way to refresh the list: tick scopes under **Select OAuth Scopes**, copy the OAuth sign-in URL with **See all**, and take its `scope` parameter. Sandbox and production use the same scope URLs.
 
 Changing `EBAY_SCOPES` only affects new sign-ins: people already connected keep their old scopes until they disconnect and reconnect.
 
