@@ -416,7 +416,7 @@ async function main() {
     await sb.mf.dispose();
   }
 
-  console.log("\nProduction worker");
+  console.log("\nProduction worker (EBAY_ALLOW_WRITES unset: read-only)");
   const prod = await startWorker(script, "production");
   try {
     const clientId = await registerClient(prod.origin);
@@ -457,6 +457,30 @@ async function main() {
     await client.close();
   } finally {
     await prod.mf.dispose();
+  }
+
+  console.log("\nProduction worker with EBAY_ALLOW_WRITES=true");
+  const prodW = await startWorker(script, "production", { EBAY_ALLOW_WRITES: "true" });
+  try {
+    const clientId = await registerClient(prodW.origin);
+    const tokens = await signIn(prodW.origin, clientId, "code-alice", prodW.mock, "production");
+    const { client } = await connect(prodW.origin, tokens.access_token);
+    await step("approval page warns that the app can make changes", async () => {
+      const page = await (await fetch(`${prodW.origin}/authorize?response_type=code&client_id=${clientId}&redirect_uri=${encodeURIComponent(REDIRECT_URI)}&code_challenge=abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqr&code_challenge_method=S256`)).text();
+      assert.match(page, /make changes/);
+    });
+    await step("production REST POST goes through", async () => {
+      const r = await client.callTool(accountCall("POST"));
+      assert.ok(!r.isError, text(r));
+      assert.equal(prodW.mock.state.calls.api.at(-1).method, "POST");
+    });
+    await step("production GraphQL mutation goes through", async () => {
+      const r = await client.callTool({ name: "call_ebay_graphql", arguments: { query: "mutation { me { username } }" } });
+      assert.ok(!r.isError, text(r));
+    });
+    await client.close();
+  } finally {
+    await prodW.mf.dispose();
   }
 
   console.log(`\nAll ${results.length} e2e checks passed.`);

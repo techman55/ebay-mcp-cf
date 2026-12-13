@@ -3,7 +3,7 @@
  */
 import { type McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z, type ZodTypeAny } from "zod";
-import { RECALL_SPEC_BY_PROMPT_URL, RECALL_SPEC_WITH_FIELD_URL, SUPPORTED_CALLING_METHODS } from "../constant/constants.js";
+import { RECALL_SPEC_BY_PROMPT_URL, RECALL_SPEC_WITH_FIELD_URL, allowedCallingMethods } from "../constant/constants.js";
 import { formatUrl, queryAndParseOpenApiDoc } from "../helper/openapi-helper.js";
 import { validateRequestParameters as validateRequestParametersFromHelper } from "../helper/validation-helper.js";
 import { buildHeadersFromInput, buildFinalUrl, replaceDomainNameByEnvironment, formatHttpError, makeEbayRequest, toolErrorResult } from "../helper/http-helper.js";
@@ -129,9 +129,9 @@ function registerInvokeApiTool(server: McpServer, ctx: EbayContext): void {
     },
     async (input: any, _extra: any) => {
       try {
-        // Production write block: checked up front as well as in validation,
-        // so it holds even if spec validation is skipped
-        const allowedMethods = SUPPORTED_CALLING_METHODS[ctx.apiEnv];
+        // Write block (production without EBAY_ALLOW_WRITES): checked up front as well as
+        // in validation, so it holds even if spec validation is skipped
+        const allowedMethods = allowedCallingMethods(ctx.apiEnv, ctx.allowWrites);
         if (!allowedMethods.includes(String(input.method).toLowerCase())) {
           return {
             content: [
@@ -157,7 +157,7 @@ function registerInvokeApiTool(server: McpServer, ctx: EbayContext): void {
             urlQueryParams: input.urlQueryParams,
             headers,
             requestBody: input.requestBody,
-          });
+          }, allowedMethods);
           if (!reqParamValidation.isValid) {
             return {
               content: [

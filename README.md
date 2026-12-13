@@ -19,7 +19,7 @@ The same four tools and two prompts as the upstream server:
 
 Prompts: `interpret_user_request`, `interpret_graphql_request`.
 
-**Production is read-only:** REST `GET` only and GraphQL `query` only. Writes (`POST`/`PUT`/`DELETE`…, GraphQL mutations) are allowed only when `EBAY_API_ENV` is `sandbox`.
+**Writes.** `EBAY_ALLOW_WRITES` controls whether tools can change data on production eBay: REST `POST`/`PUT`/`PATCH`/`DELETE` and GraphQL mutations. This deployment has it set to `"true"`. Set it to `"false"` (or remove it) to make production read-only, so only REST `GET` and GraphQL queries go through. Sandbox always allows writes. With writes on, the approval page warns users that the app can make changes to their eBay account.
 
 ## How it works
 
@@ -75,7 +75,9 @@ For **each** keyset (Production, then Sandbox):
 
 `EBAY_SCOPES` in `wrangler.jsonc` (space-separated) is what users are asked to grant. Every scope must be enabled on your keyset: the **User Tokens** page lists them under "OAuth Scopes". Otherwise eBay rejects the sign-in with `invalid_scope`. `https://api.ebay.com/oauth/api_scope/commerce.identity.readonly` is always added, because the Worker needs it to read the username.
 
-The defaults are read-only seller scopes for production and read/write scopes for sandbox. Sandbox and production use the same scope URLs.
+The defaults are full read/write seller scopes (Inventory, Account, Fulfillment, Marketing, plus Analytics read-only and Finances), matching `EBAY_ALLOW_WRITES="true"`. If you make production read-only, the `.readonly` variants are enough. Sandbox and production use the same scope URLs.
+
+Changing `EBAY_SCOPES` only affects new sign-ins: people already connected keep their old scopes until they disconnect and reconnect.
 
 ### 3. Install and set secrets
 
@@ -156,7 +158,7 @@ The e2e suite runs the real build through dynamic client registration, the appro
 - with a forced 60-second MCP token TTL, an MCP refresh triggers an eBay refresh and the **running** session switches to the new token
 - a 401 from eBay gives the "reconnect" tool message
 - a revoked eBay refresh token revokes the MCP grant
-- production refuses REST writes and GraphQL mutations
+- production refuses REST writes and GraphQL mutations by default, and allows them with `EBAY_ALLOW_WRITES="true"`
 
 ### Testing with MCP Inspector against a deployed Worker
 
@@ -174,6 +176,7 @@ Two optional vars help exercise refresh on a deployed Worker. Add them under `va
 |---|---|
 | `MCP_ACCESS_TOKEN_TTL_SECONDS` | Caps the MCP access token lifetime (min 60), so clients refresh often |
 | `EBAY_REFRESH_THRESHOLD_SECONDS` | Refresh the eBay token on MCP refresh if it has less than this long left (default 900). Set it to `7200` to refresh at eBay on every MCP refresh |
+| `EBAY_ALLOW_WRITES` | `"true"` allows writes on production eBay (set in `wrangler.jsonc`) |
 | `EBAY_MCP_DEBUG` | `"true"` logs debug output (see `npx wrangler tail`) |
 
 ## Notes

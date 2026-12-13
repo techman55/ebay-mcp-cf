@@ -4,7 +4,7 @@
  */
 import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { findApiEnvironmentByValue } from "./constant/constants.js";
+import { findApiEnvironmentByValue, writesAllowed } from "./constant/constants.js";
 import { EbayReauthError, type EbayContext } from "./helper/ebay-context.js";
 import { logger } from "./helper/logger.js";
 import { registerOpenApiTools } from "./service/openapi-service.js";
@@ -22,8 +22,10 @@ export class EbayMCP extends McpAgent<Env, Record<string, never>, EbayProps> {
   async init(): Promise<void> {
     logger.setDebug(this.env.EBAY_MCP_DEBUG === "true");
 
+    const apiEnv = findApiEnvironmentByValue(this.env.EBAY_API_ENV);
     const ctx: EbayContext = {
-      apiEnv: findApiEnvironmentByValue(this.env.EBAY_API_ENV),
+      apiEnv,
+      allowWrites: writesAllowed(apiEnv, this.env.EBAY_ALLOW_WRITES),
       // Read on every call, so a refreshed token (see syncProps) is picked up
       getAccessToken: () => {
         const token = this.props?.accessToken;

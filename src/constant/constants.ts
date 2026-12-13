@@ -57,12 +57,26 @@ export const AUTH_DOMAIN_NAME = {
 
 /**
  * List of supported calling methods, differentiated by api environment.
- * Production is deliberately read-only (GET).
+ * Production is read-only (GET) unless EBAY_ALLOW_WRITES="true" (see allowedCallingMethods).
  */
 export const SUPPORTED_CALLING_METHODS = {
   [ApiEnvironment.SANDBOX]: ["get", "put", "post", "delete", "options", "head", "patch", "trace"],
   [ApiEnvironment.PRODUCTION]: ["get"],
 };
+
+/**
+ * Writes are always allowed in sandbox; in production only when EBAY_ALLOW_WRITES is "true".
+ */
+export function writesAllowed(apiEnv: ApiEnvironment, allowWritesVar: string | undefined): boolean {
+  return apiEnv === ApiEnvironment.SANDBOX || allowWritesVar?.toLowerCase() === "true";
+}
+
+/**
+ * REST methods a session may call
+ */
+export function allowedCallingMethods(apiEnv: ApiEnvironment, allowWrites: boolean): string[] {
+  return allowWrites ? SUPPORTED_CALLING_METHODS[ApiEnvironment.SANDBOX] : SUPPORTED_CALLING_METHODS[apiEnv];
+}
 
 // ==================== GraphQL Configuration ====================
 
@@ -93,6 +107,13 @@ export const SUPPORTED_GRAPHQL_OPERATIONS = {
   [ApiEnvironment.PRODUCTION]: ["query"],
   [ApiEnvironment.SANDBOX]: ["query", "mutation"],
 };
+
+/**
+ * GraphQL operation types a session may run
+ */
+export function allowedGraphqlOperations(apiEnv: ApiEnvironment, allowWrites: boolean): string[] {
+  return allowWrites ? SUPPORTED_GRAPHQL_OPERATIONS[ApiEnvironment.SANDBOX] : SUPPORTED_GRAPHQL_OPERATIONS[apiEnv];
+}
 
 /**
  * eBay OAuth token endpoints by environment

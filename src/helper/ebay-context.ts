@@ -10,6 +10,8 @@ import { type ApiEnvironment } from "../constant/constants.js";
 export interface EbayContext {
   /** sandbox | production, from EBAY_API_ENV */
   apiEnv: ApiEnvironment;
+  /** Whether write calls (non-GET REST, GraphQL mutations) are allowed: always in sandbox, in production only with EBAY_ALLOW_WRITES="true" */
+  allowWrites: boolean;
   /** The signed-in user's eBay access token (from this.props). Throws EbayReauthError if missing. */
   getAccessToken(): string;
 }

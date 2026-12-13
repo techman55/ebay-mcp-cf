@@ -15,7 +15,7 @@ import {
   type AuthRequest,
   type OAuthHelpers,
 } from "@cloudflare/workers-oauth-provider";
-import { findApiEnvironmentByValue } from "../constant/constants.js";
+import { findApiEnvironmentByValue, writesAllowed } from "../constant/constants.js";
 import { logger } from "../helper/logger.js";
 import {
   buildAuthorizeUrl,
@@ -55,7 +55,8 @@ async function handleAuthorizeGet(req: Request, env: EnvWithOAuth, config: EbayO
   const details = await oauth.describeConsent(authRequest); // first: a failed lookup leaves nothing in KV
   const consent = await oauth.beginConsent(authRequest);
   consent.headers.set("Content-Type", "text/html; charset=utf-8");
-  return new Response(consentPage(details, consent.handle, config.apiEnv, config.scopes), { headers: consent.headers });
+  const allowWrites = writesAllowed(config.apiEnv, env.EBAY_ALLOW_WRITES);
+  return new Response(consentPage(details, consent.handle, config.apiEnv, config.scopes, allowWrites), { headers: consent.headers });
 }
 
 async function handleAuthorizePost(req: Request, env: EnvWithOAuth, config: EbayOAuthConfig): Promise<Response> {

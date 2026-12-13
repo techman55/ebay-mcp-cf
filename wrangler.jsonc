@@ -24,11 +24,15 @@
 
   "vars": {
     "EBAY_API_ENV": "production",
+    // "true": allow write calls on production eBay (POST/PUT/DELETE/PATCH REST calls and
+    // GraphQL mutations). Set to "false" to make production read-only (GET / GraphQL query).
+    "EBAY_ALLOW_WRITES": "true",
     // Space-separated eBay OAuth scopes users are asked to grant. Every scope must be enabled
     // on your eBay keyset (developer.ebay.com > Application Keys > User Tokens), or eBay
     // rejects the sign-in with invalid_scope. commerce.identity.readonly is always added.
-    // Production is read-only (GET / GraphQL query), so read-only scopes are the default.
-    "EBAY_SCOPES": "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/commerce.identity.readonly https://api.ebay.com/oauth/api_scope/sell.inventory.readonly https://api.ebay.com/oauth/api_scope/sell.account.readonly https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly https://api.ebay.com/oauth/api_scope/sell.marketing.readonly https://api.ebay.com/oauth/api_scope/sell.analytics.readonly https://api.ebay.com/oauth/api_scope/sell.finances"
+    // Full (read/write) seller scopes, since writes are on. If you set EBAY_ALLOW_WRITES to
+    // "false", the .readonly variants are enough.
+    "EBAY_SCOPES": "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/commerce.identity.readonly https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account https://api.ebay.com/oauth/api_scope/sell.fulfillment https://api.ebay.com/oauth/api_scope/sell.marketing https://api.ebay.com/oauth/api_scope/sell.analytics.readonly https://api.ebay.com/oauth/api_scope/sell.finances"
   },
 
   "durable_objects": {

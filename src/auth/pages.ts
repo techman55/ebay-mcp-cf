@@ -35,15 +35,17 @@ function layout(title: string, body: string): string {
 </html>`;
 }
 
-export function consentPage(details: ConsentDescription, handle: string, apiEnv: ApiEnvironment, ebayScopes: string[]): string {
+export function consentPage(details: ConsentDescription, handle: string, apiEnv: ApiEnvironment, ebayScopes: string[], allowWrites: boolean): string {
   const name = escapeHtml(details.clientName || "An MCP client");
   const origin = details.clientDomain
     ? `Published by <strong>${escapeHtml(details.clientDomain)}</strong>.`
     : "This app registered itself, so its name is not verified.";
   const envLabel = apiEnv === ApiEnvironment.SANDBOX ? "eBay <strong>sandbox</strong>" : "eBay";
-  const readOnly = apiEnv === ApiEnvironment.PRODUCTION
-    ? "<p class=\"muted\">This server is read-only on production eBay: REST <code>GET</code> calls and GraphQL queries only.</p>"
-    : "";
+  const access = apiEnv !== ApiEnvironment.PRODUCTION
+    ? ""
+    : allowWrites
+      ? `<p class="warn">${name} will be able to <strong>make changes</strong> to your eBay account, such as creating or editing listings and managing orders, not just read data.</p>`
+      : "<p class=\"muted\">This server is read-only on production eBay: REST <code>GET</code> calls and GraphQL queries only.</p>";
   const scopes = ebayScopes.map(s => `<li>${escapeHtml(s.replace("https://api.ebay.com/oauth/api_scope", "api_scope"))}</li>`).join("");
 
   return layout(`Connect ${details.clientName || "MCP client"} to eBay`, `
@@ -52,7 +54,7 @@ export function consentPage(details: ConsentDescription, handle: string, apiEnv:
 ${details.redirectIsLoopback ? "<p class=\"warn\"><strong>This sends access to an app on your computer.</strong> Continue only if you just started connecting from it.</p>" : ""}
 <p>Next you'll sign in to ${envLabel} with your own account. ${name} will then be able to call eBay APIs as you, with these eBay permissions:</p>
 <ul class="scopes">${scopes}</ul>
-${readOnly}
+${access}
 <form method="post">
   <input type="hidden" name="handle" value="${escapeHtml(handle)}">
   <div class="actions">

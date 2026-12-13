@@ -11,6 +11,9 @@ interface EbaySecretsAndOptions {
   /** 32+ random characters; signs the "remember this approval" cookie */
   COOKIE_ENCRYPTION_KEY: string;
 
+  /** "true" allows write calls (non-GET REST, GraphQL mutations) in production; sandbox always allows them */
+  EBAY_ALLOW_WRITES?: string;
+
   // Optional vars, mainly for testing
   /** Cap the MCP access token lifetime (seconds, min 60) to exercise refresh */
   MCP_ACCESS_TOKEN_TTL_SECONDS?: string;

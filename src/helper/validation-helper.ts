@@ -46,11 +46,12 @@ export function validateRequestParameters(
     headers?: Record<string, string>;
     requestBody?: Record<string, unknown>;
   },
+  allowedMethods: string[] = SUPPORTED_CALLING_METHODS[apiEnv],
 ): { isValid: boolean; errors: string[] } {
   const errors: string[] = [];
 
   // validate method
-  if (!SUPPORTED_CALLING_METHODS[apiEnv].includes(method.toLowerCase())) {
+  if (!allowedMethods.includes(method.toLowerCase())) {
     errors.push(`Method ${method} is not supported in ${apiEnv} environment`);
     return { isValid: false, errors };
   }

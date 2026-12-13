@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { ApiEnvironment } from "../constant/constants.js";
+import { ApiEnvironment, allowedCallingMethods, allowedGraphqlOperations, writesAllowed } from "../constant/constants.js";
 import {
   appendParams,
   buildFinalUrl,
@@ -13,7 +13,7 @@ import { DiscoveryUnavailableError, EbayReauthError, REAUTH_TOOL_MESSAGE, type E
 import { validateRequestParameters } from "../helper/validation-helper.js";
 import { type OpenAPIV3 } from "openapi-types";
 
-const ctx = (apiEnv: ApiEnvironment, token = "user-token"): EbayContext => ({ apiEnv, getAccessToken: () => token });
+const ctx = (apiEnv: ApiEnvironment, token = "user-token"): EbayContext => ({ apiEnv, allowWrites: apiEnv === ApiEnvironment.SANDBOX, getAccessToken: () => token });
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -45,7 +45,7 @@ describe("headers", () => {
   });
 
   it("throws EbayReauthError when the session has no token", () => {
-    const noToken: EbayContext = { apiEnv: ApiEnvironment.PRODUCTION, getAccessToken: () => { throw new EbayReauthError(); } };
+    const noToken: EbayContext = { apiEnv: ApiEnvironment.PRODUCTION, allowWrites: false, getAccessToken: () => { throw new EbayReauthError(); } };
     expect(() => buildHeadersFromInput(noToken, undefined)).toThrow(EbayReauthError);
   });
 });
@@ -138,9 +138,30 @@ describe("validateRequestParameters (cfworker json-schema, no eval)", () => {
     expect(res).toEqual({ isValid: false, errors: ["Method POST is not supported in production environment"] });
   });
 
+  it("allows writes in production when EBAY_ALLOW_WRITES is on", () => {
+    const methods = allowedCallingMethods(ApiEnvironment.PRODUCTION, true);
+    expect(validateRequestParameters(ApiEnvironment.PRODUCTION, url, spec, "POST", { requestBody: { title: "x" } }, methods).isValid).toBe(true);
+  });
+
   it("validates request bodies in sandbox", () => {
     expect(validateRequestParameters(ApiEnvironment.SANDBOX, url, spec, "POST", { requestBody: { title: 5 } }).errors[0])
       .toMatch(/Invalid request body/);
     expect(validateRequestParameters(ApiEnvironment.SANDBOX, url, spec, "POST", { requestBody: { title: "ok" } }).isValid).toBe(true);
+  });
+});
+
+describe("EBAY_ALLOW_WRITES", () => {
+  it("is off in production unless set to true; sandbox always allows writes", () => {
+    expect(writesAllowed(ApiEnvironment.PRODUCTION, undefined)).toBe(false);
+    expect(writesAllowed(ApiEnvironment.PRODUCTION, "false")).toBe(false);
+    expect(writesAllowed(ApiEnvironment.PRODUCTION, "TRUE")).toBe(true);
+    expect(writesAllowed(ApiEnvironment.SANDBOX, undefined)).toBe(true);
+  });
+
+  it("controls REST methods and GraphQL operations", () => {
+    expect(allowedCallingMethods(ApiEnvironment.PRODUCTION, false)).toEqual(["get"]);
+    expect(allowedCallingMethods(ApiEnvironment.PRODUCTION, true)).toContain("post");
+    expect(allowedGraphqlOperations(ApiEnvironment.PRODUCTION, false)).toEqual(["query"]);
+    expect(allowedGraphqlOperations(ApiEnvironment.PRODUCTION, true)).toEqual(["query", "mutation"]);
   });
 });

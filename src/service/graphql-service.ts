@@ -7,11 +7,10 @@ import {
   GRAPHQL_ENDPOINTS,
   GRAPHQL_SEARCH_URL,
   GRAPHQL_VALIDATION_URL,
-  SUPPORTED_GRAPHQL_OPERATIONS,
+  allowedGraphqlOperations,
 } from "../constant/constants.js";
 import { logger } from "../helper/logger.js";
 import { EbayHttpError, makeEbayRequest, toolErrorResult } from "../helper/http-helper.js";
-import { type ApiEnvironment } from "../constant/constants.js";
 import { DiscoveryUnavailableError, type EbayContext } from "../helper/ebay-context.js";
 
 const QUERY_GRAPHQL_TOOL_DESCRIPTION = `eBay GraphQL Schema Search Tool
@@ -218,12 +217,12 @@ function registerCallGraphQLTool(server: McpServer, ctx: EbayContext): void {
 
         // Validate operation type based on environment
         const operationType = detectOperationType(query);
-        if (!isOperationAllowed(ctx.apiEnv, operationType)) {
+        if (!isOperationAllowed(ctx, operationType)) {
           return {
             content: [
               {
                 type: "text" as const,
-                text: `Error: ${operationType} operations are not allowed in ${ctx.apiEnv} environment. Allowed operations: ${SUPPORTED_GRAPHQL_OPERATIONS[ctx.apiEnv].join(", ")}`,
+                text: `Error: ${operationType} operations are not allowed in ${ctx.apiEnv} environment. Allowed operations: ${allowedGraphqlOperations(ctx.apiEnv, ctx.allowWrites).join(", ")}`,
               },
             ],
             isError: true,
@@ -396,8 +395,8 @@ function detectOperationType(query: string): "query" | "mutation" | "unknown" {
 /**
  * Check if an operation type is allowed in the current environment
  */
-function isOperationAllowed(apiEnv: ApiEnvironment, operationType: string): boolean {
-  const allowedOps = SUPPORTED_GRAPHQL_OPERATIONS[apiEnv];
+function isOperationAllowed(ctx: EbayContext, operationType: string): boolean {
+  const allowedOps = allowedGraphqlOperations(ctx.apiEnv, ctx.allowWrites);
   return allowedOps.includes(operationType.toLowerCase());
 }
 
