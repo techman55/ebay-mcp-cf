@@ -63,3 +63,9 @@ Thumbs.db
 
 # api doc path/url
 api_doc.txt
+
+# Wrangler
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.wrangler/

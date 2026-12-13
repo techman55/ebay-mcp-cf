@@ -1,0 +1,13 @@
+# Copy to .dev.vars for `npm run dev` (wrangler dev). Never commit .dev.vars.
+# For `wrangler dev --env sandbox`, use .dev.vars.sandbox instead.
+EBAY_CLIENT_ID="YourApp-YourApp-PRD-0123456789-abcdef01"
+EBAY_CLIENT_SECRET="PRD-0123456789ab-cdef-0123-4567-89ab"
+# The RuName string from developer.ebay.com > User Tokens > "Get a Token from eBay via Your Application" (not a URL)
+EBAY_RUNAME="Your_Name-YourApp-YourAp-abcdefghi"
+# 32+ random characters: openssl rand -hex 32
+COOKIE_ENCRYPTION_KEY="replace-with-openssl-rand-hex-32"
+
+# Optional, for testing token refresh:
+# MCP_ACCESS_TOKEN_TTL_SECONDS="60"
+# EBAY_REFRESH_THRESHOLD_SECONDS="7200"
+# EBAY_MCP_DEBUG="true"

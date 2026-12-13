@@ -2,15 +2,41 @@
  * Validation helper functions for OpenAPI validation
  */
 import { type OpenAPIV3 } from "openapi-types";
-import AjvLib from "ajv";
-import { SUPPORTED_CALLING_METHODS, USER_ENVIRONMENT } from "../constant/constants.js";
+import { Validator, type OutputUnit } from "@cfworker/json-schema";
+import { type ApiEnvironment, SUPPORTED_CALLING_METHODS } from "../constant/constants.js";
 import { logger } from "../helper/logger.js";
-const Ajv = AjvLib.default || AjvLib;
+
+/**
+ * Ajv-shaped wrapper around @cfworker/json-schema.
+ * Ajv compiles schemas with `new Function`, which Workers forbid, so it cannot run there.
+ */
+type CompiledValidator = ((value: unknown) => boolean) & { errors: OutputUnit[] | null };
+
+function compileSchema(schema: unknown): CompiledValidator {
+  const validator = new Validator(schema as object, "7", false);
+  const validate = ((value: unknown) => {
+    const result = validator.validate(value);
+    validate.errors = result.valid ? null : result.errors;
+    return result.valid;
+  }) as CompiledValidator;
+  validate.errors = null;
+  return validate;
+}
+
+function errorsText(errors: OutputUnit[] | null): string {
+  if (!errors || errors.length === 0) {return "No errors";}
+  // Leaf errors are the useful ones; summary units repeat them
+  const leaves = errors.filter(e => !/^(properties|items|allOf|anyOf|oneOf|\$ref)$/.test(e.keyword));
+  return (leaves.length > 0 ? leaves : errors)
+    .map(e => `data${e.instanceLocation.replace(/^#/, "")} ${e.error}`)
+    .join(", ");
+}
 
 /**
  * Validate request parameters against OpenAPI specification
  */
 export function validateRequestParameters(
+  apiEnv: ApiEnvironment,
   url: string,
   openApiDoc: OpenAPIV3.Document,
   method: string,
@@ -24,8 +50,8 @@ export function validateRequestParameters(
   const errors: string[] = [];
 
   // validate method
-  if (!SUPPORTED_CALLING_METHODS[USER_ENVIRONMENT].includes(method.toLowerCase())) {
-    errors.push(`Method ${method} is not supported in ${USER_ENVIRONMENT} environment`);
+  if (!SUPPORTED_CALLING_METHODS[apiEnv].includes(method.toLowerCase())) {
+    errors.push(`Method ${method} is not supported in ${apiEnv} environment`);
     return { isValid: false, errors };
   }
 
@@ -42,9 +68,6 @@ export function validateRequestParameters(
     errors.push(`Method ${method} not found for path ${specPath} in OpenAPI specification`);
     return { isValid: false, errors };
   }
-
-  // Initialize AJV for schema validation
-  const _ajv = new Ajv({ allErrors: true });
 
   validateUrlPathParam(input.urlVariables, operation.parameters, errors);
 
@@ -126,8 +149,6 @@ export function validateUrlPathParam(
   parameters: (OpenAPIV3.ReferenceObject | OpenAPIV3.ParameterObject)[] | undefined,
   errors: string[],
 ): void {
-  // Initialize AJV for schema validation
-  const ajv = new Ajv({ allErrors: true });
   if (urlVariables) {
     const pathParams = (parameters || []).filter(
       (param): param is OpenAPIV3.ParameterObject =>
@@ -143,9 +164,9 @@ export function validateUrlPathParam(
       }
 
       if (value !== undefined && param.schema) {
-        const validate = ajv.compile(param.schema);
+        const validate = compileSchema(param.schema);
         if (!validate(value)) {
-          errors.push(`Invalid path parameter ${param.name}: ${ajv.errorsText(validate.errors)}`);
+          errors.push(`Invalid path parameter ${param.name}: ${errorsText(validate.errors)}`);
         }
       }
     }
@@ -179,7 +200,6 @@ export function validateUrlQueryParam(
   parameters: (OpenAPIV3.ReferenceObject | OpenAPIV3.ParameterObject)[] | undefined,
   errors: string[],
 ): void {
-  const ajv = new Ajv({ allErrors: true });
   if (urlQueryParams) {
     const queryParams = (parameters || []).filter(
       (param): param is OpenAPIV3.ParameterObject =>
@@ -195,7 +215,7 @@ export function validateUrlQueryParam(
       }
 
       if (value !== undefined && param.schema) {
-        const validate = ajv.compile(param.schema);
+        const validate = compileSchema(param.schema);
         // Convert string values to appropriate types for validation
         let validationValue = value;
         if (typeof value === "string" && param.schema && !("$ref" in param.schema) && (param.schema).type) {
@@ -218,7 +238,7 @@ export function validateUrlQueryParam(
         }
 
         if (!validate(validationValue)) {
-          errors.push(`Invalid query parameter ${param.name}: ${ajv.errorsText(validate.errors)}`);
+          errors.push(`Invalid query parameter ${param.name}: ${errorsText(validate.errors)}`);
         }
       }
     }
@@ -233,7 +253,6 @@ export function validateUrlHeaders(
   parameters: (OpenAPIV3.ReferenceObject | OpenAPIV3.ParameterObject)[] | undefined,
   errors: string[],
 ): void {
-  const ajv = new Ajv({ allErrors: true });
   if (headers) {
     const headerParams = (parameters || []).filter(
       (param): param is OpenAPIV3.ParameterObject =>
@@ -250,9 +269,9 @@ export function validateUrlHeaders(
       }
 
       if (value !== undefined && param.schema) {
-        const validate = ajv.compile(param.schema);
+        const validate = compileSchema(param.schema);
         if (!validate(value)) {
-          errors.push(`Invalid header parameter ${param.name}: ${ajv.errorsText(validate.errors)}`);
+          errors.push(`Invalid header parameter ${param.name}: ${errorsText(validate.errors)}`);
         }
       }
     }
@@ -267,7 +286,6 @@ export function validateUrlRequestBody(
   operationBody: OpenAPIV3.ReferenceObject | OpenAPIV3.RequestBodyObject | undefined,
   errors: string[],
 ): void {
-  const ajv = new Ajv({ allErrors: true, strict: false });
   if (operationBody && !("$ref" in operationBody)) {
     const requestBody = operationBody;
     const isRequired = requestBody.required || false;
@@ -287,9 +305,9 @@ export function validateUrlRequestBody(
       }
 
       if (schema) {
-        const validate = ajv.compile(schema);
+        const validate = compileSchema(schema);
         if (!validate(inputBody)) {
-          errors.push(`Invalid request body: ${ajv.errorsText(validate.errors)}`);
+          errors.push(`Invalid request body: ${errorsText(validate.errors)}`);
         }
       }
     }

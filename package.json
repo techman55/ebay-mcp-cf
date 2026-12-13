@@ -1,18 +1,18 @@
 {
-  "name": "@ebay/npm-public-api-mcp",
-  "version": "1.2.0",
-  "description": "MCP server for eBay API with OpenAPI support",
+  "name": "ebay-mcp-cf",
+  "version": "2.0.0",
+  "description": "Remote eBay API MCP server on Cloudflare Workers with per-user eBay OAuth",
   "type": "module",
-  "main": "dist/index.js",
   "scripts": {
-    "build": "tsc --project tsconfig.build.json",
-    "start": "node dist/index.js",
-    "dev": "tsx src/index.ts",
-    "test": "vitest",
-    "test:ui": "vitest --ui",
-    "test:coverage": "vitest --coverage",
+    "dev": "wrangler dev",
+    "test": "vitest run",
     "lint": "eslint .",
-    "lint:fix": "eslint . --fix"
+    "lint:fix": "eslint . --fix",
+    "deploy": "wrangler deploy",
+    "deploy:sandbox": "wrangler deploy --env sandbox",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "node test/e2e/e2e.mjs"
   },
   "keywords": [
     "mcp",
@@ -31,15 +31,13 @@
     "url": "https://github.com/eBay/npm-public-api-mcp"
   },
   "dependencies": {
-    "@apidevtools/swagger-parser": "^10.1.1",
-    "@modelcontextprotocol/sdk": "1.26.0",
-    "ajv": "^8.18.0",
-    "axios": "^1.15.0",
-    "dotenv": "^16.5.0",
-    "js-yaml": "^4.1.1",
-    "openapi-types": "^12.1.3",
-    "tsx": "^4.20.3",
-    "zod": "^3.25.0"
+    "@cfworker/json-schema": "^4.1.8",
+    "@cloudflare/workers-oauth-provider": "^1.4.2",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "agents": "^0.36.0",
+    "js-yaml": "^4.3.3",
+    "zod": "^4.6.7"
   },
   "overrides": {
     "minimatch": "^9.0.6",
@@ -61,15 +59,11 @@
     "@vitest/ui": "^4.1.5",
     "eslint": "^8.57.0",
     "globals": "^16.3.0",
-    "snyk": "^1.1297.3",
+    "openapi-types": "^12.1.3",
     "typescript": "^5.3.3",
-    "vitest": "^4.1.5"
+    "vitest": "^4.1.5",
+    "wrangler": "^4.173.1"
   },
   "packageManager": "npm@11.19.0",
-  "publishConfig": {
-    "registry": "https://registry.npmjs.org/"
-  },
-  "bin": {
-    "ebay-mcp-server": "dist/index.js"
-  }
+  "private": true
 }

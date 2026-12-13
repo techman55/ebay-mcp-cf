@@ -9,7 +9,7 @@ export default [
   
   // Global ignores
   {
-    ignores: ['dist/**', 'node_modules/**', '*.config.js', '*.config.ts'],
+    ignores: ['dist/**', 'node_modules/**', '.wrangler/**', '*.config.js', '*.config.ts', 'worker-configuration.d.ts', 'test/**'],
   },
   
   // TypeScript configuration
@@ -20,7 +20,7 @@ export default [
       ecmaVersion: 'latest',
       sourceType: 'module',
       globals: {
-        ...globals.node,
+        ...globals.serviceworker,
         ...globals.es2022,
       },
       parserOptions: {
@@ -41,6 +41,9 @@ export default [
         'caughtErrorsIgnorePattern': '^_',
       }],
       
+      // TypeScript already checks undefined names (and knows the Workers globals)
+      'no-undef': 'off',
+
       // General rules
       'semi': ['error', 'always'],
       'quotes': ['warn', 'double'],

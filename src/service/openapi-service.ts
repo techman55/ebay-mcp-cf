@@ -2,16 +2,13 @@
  * OpenAPI service for registering tools with MCP server
  */
 import { type McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { type OpenAPIV3 } from "openapi-types";
-import { type RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/protocol.js";
-import { type ServerNotification, type ServerRequest } from "@modelcontextprotocol/sdk/types.js";
 import { z, type ZodTypeAny } from "zod";
-import axios from "axios";
-import util from "util";
-import { RECALL_SPEC_BY_PROMPT_URL, RECALL_SPEC_WITH_FIELD_URL, SUPPORTED_CALLING_METHODS, USER_ENVIRONMENT } from "../constant/constants.js";
-import { getOpenApiDocumentsFromConfigFile, queryAndParseOpenApiDoc, buildOperationSchema, buildZodSchema } from "../helper/openapi-helper.js";
+import { RECALL_SPEC_BY_PROMPT_URL, RECALL_SPEC_WITH_FIELD_URL, SUPPORTED_CALLING_METHODS } from "../constant/constants.js";
+import { formatUrl, queryAndParseOpenApiDoc } from "../helper/openapi-helper.js";
 import { validateRequestParameters as validateRequestParametersFromHelper } from "../helper/validation-helper.js";
-import { buildHeadersFromInput, buildFinalUrl, replaceDomainNameByEnvironment, formatAxiosError, buildBaseUrlFromOpenApi, prepareRequestData, makeRequestWithTokenRefresh } from "../helper/http-helper.js";
+import { buildHeadersFromInput, buildFinalUrl, replaceDomainNameByEnvironment, formatHttpError, makeEbayRequest, toolErrorResult } from "../helper/http-helper.js";
+import { DiscoveryUnavailableError, type EbayContext } from "../helper/ebay-context.js";
+import { logger } from "../helper/logger.js";
 
 const QUERY_API_TOOL_DESCRIPTION = `eBay OpenAPI/REST API Search Tool
 
@@ -66,95 +63,12 @@ Error handling:
 
 /**
  * Register OpenAPI tools with MCP server
+ * (The EBAY_API_DOC_URL_FILE per-operation tools were removed: they read local files,
+ * which a multi-user remote server cannot do.)
  */
-export async function registerOpenApiTools(server: McpServer): Promise<void> {
-  // Load OpenAPI document
-  const openapis = await getOpenApiDocumentsFromConfigFile();
-  for (const doc of openapis) {
-    registerOpenApiDynamicTools(server, doc);
-  }
-  registerCustomTools(server);
+export function registerOpenApiTools(server: McpServer, ctx: EbayContext): void {
+  registerCustomTools(server, ctx);
   registerPrompts(server);
-}
-
-/**
- * register OpenAPI tools dynamically based on the OpenAPI document
- */
-function registerOpenApiDynamicTools(server: McpServer, openapi: OpenAPIV3.Document): void {
-  const baseUrl = buildBaseUrlFromOpenApi(openapi);
-
-  Object.entries(openapi.paths || {})
-    .filter(([_, pathItem]) => pathItem !== undefined)
-    .forEach(([path, pathItem]) => registerPathOperations(server, baseUrl, path, pathItem!));
-}
-
-
-/**
- * Register tools for operations in a specific path
- */
-function registerPathOperations(
-  server: McpServer,
-  baseUrl: string,
-  path: string,
-  pathItem: OpenAPIV3.PathItemObject,
-): void {
-  const supportedMethods = Object.keys(pathItem)
-    .filter(method => SUPPORTED_CALLING_METHODS[USER_ENVIRONMENT].includes(method));
-
-  supportedMethods.forEach(method => {
-    const operation = pathItem[method as keyof typeof pathItem] as OpenAPIV3.OperationObject;
-    if (operation && operation.operationId) {
-      registerOperation(server, baseUrl, path, method, operation);
-    }
-  });
-}
-
-/**
- * Register tool for a single API operation
- */
-function registerOperation(
-  server: McpServer,
-  baseUrl: string,
-  path: string,
-  method: string,
-  operation: OpenAPIV3.OperationObject,
-): void {
-  const properties = buildOperationSchema(operation);
-  const zodProperties = buildZodSchema(properties);
-  const inputSchema = zodProperties;
-
-  server.registerTool(
-    operation.operationId || "unknownOperation",
-    {
-      description: operation.description || "No description",
-      inputSchema: inputSchema as any
-    },
-    async (input: any, _extra: any) => {
-      try {
-        const { resolvedPath, headers, params, data } = await prepareRequestData(input, operation, path);
-        const url = baseUrl + resolvedPath;
-        const resp = await makeRequestWithTokenRefresh({
-          url,
-          method,
-          headers,
-          params,
-          data
-        });
-        return {
-          content: [
-            { type: "text" as const, text: typeof resp.data === "string" ? resp.data : JSON.stringify(resp.data, null, 2) },
-          ],
-        };
-      } catch (error) {
-        return {
-          content: [
-            { type: "text" as const, text: `Error in invokeOpenAPI tool: ${formatAxiosError(error)}` },
-          ],
-          isError: true,
-        };
-      }
-    },
-  );
 }
 
 /**
@@ -163,19 +77,15 @@ function registerOperation(
  * 1. queryAPI - For discovering API specifications
  * 2. invokeAPI - For executing API calls with validation
  */
-function registerCustomTools(server: McpServer): void {
-  registerQueryApiTool(server);
-  registerInvokeApiTool(server);
+function registerCustomTools(server: McpServer, ctx: EbayContext): void {
+  registerQueryApiTool(server, ctx);
+  registerInvokeApiTool(server, ctx);
 }
 
 /**
  * Register a tool for querying API specifications based on natural language prompts
- * Only registered when no custom API doc URL file is provided
  */
-function registerQueryApiTool(server: McpServer): void {
-  const hasCustomDoc = process.env.EBAY_API_DOC_URL_FILE;
-  if (hasCustomDoc) {return;}
-
+function registerQueryApiTool(server: McpServer, ctx: EbayContext): void {
   const inputSchema = { prompt: z.string() };
 
   server.registerTool(
@@ -186,25 +96,20 @@ function registerQueryApiTool(server: McpServer): void {
     },
     async (input: any) => {
       try {
-        const url = util.format(RECALL_SPEC_BY_PROMPT_URL, encodeURIComponent(input.prompt));
-        const headers = await buildHeadersFromInput(undefined, false);
-        const resp = await makeRequestWithTokenRefresh({
+        const url = formatUrl(RECALL_SPEC_BY_PROMPT_URL, encodeURIComponent(input.prompt));
+        const headers = buildHeadersFromInput(ctx, undefined);
+        const resp = await makeEbayRequest(ctx, {
           url,
-          method: 'GET',
+          method: "GET",
           headers
-        });
+        }, { discovery: true });
         return {
           content: [
               { type: "text" as const, text: resp.data ? (typeof resp.data === "string" ? resp.data : JSON.stringify(resp.data, null, 2)) : "No response body" }
           ],
         };
       } catch (error) {
-        return {
-          content: [
-            { type: "text" as const, text: `Error: ${error instanceof Error ? error.message : String(error)}` },
-          ],
-          isError: true,
-        };
+        return toolErrorResult(error, `Error: ${formatHttpError(error)}`);
       }
     },
   );
@@ -213,7 +118,7 @@ function registerQueryApiTool(server: McpServer): void {
 /**
  * Register a tool for executing API calls with proper validation and error handling
  */
-function registerInvokeApiTool(server: McpServer): void {
+function registerInvokeApiTool(server: McpServer, ctx: EbayContext): void {
   const inputSchema = getInvokeApiSchema();
 
   server.registerTool(
@@ -224,31 +129,53 @@ function registerInvokeApiTool(server: McpServer): void {
     },
     async (input: any, _extra: any) => {
       try {
-        // Build headers
-        const headers = await buildHeadersFromInput(input.headers, true);
-        // query and parse apiSpec by specTitle and operationId
-        const openApiDoc = await queryAndParseOpenApiDoc(input.specTitle, input.operationId, RECALL_SPEC_WITH_FIELD_URL);
-        const replacedDomainUrl = replaceDomainNameByEnvironment(input.url);
-
-        // Validate req parameters against OpenAPI spec
-        const reqParamValidation = validateRequestParametersFromHelper(replacedDomainUrl, openApiDoc, input.method, {
-          urlVariables: input.urlVariables,
-          urlQueryParams: input.urlQueryParams,
-          headers,
-          requestBody: input.requestBody,
-        });
-        if (!reqParamValidation.isValid) {
+        // Production write block: checked up front as well as in validation,
+        // so it holds even if spec validation is skipped
+        const allowedMethods = SUPPORTED_CALLING_METHODS[ctx.apiEnv];
+        if (!allowedMethods.includes(String(input.method).toLowerCase())) {
           return {
             content: [
               { type: "text" as const, text: "Request validation failed:" },
-              { type: "text" as const, text: reqParamValidation.errors.join("\n") },
+              { type: "text" as const, text: `Method ${input.method} is not supported in ${ctx.apiEnv} environment. Allowed methods: ${allowedMethods.join(", ").toUpperCase()}` },
             ],
             isError: true,
           };
         }
 
-        // Make the API request with automatic token refresh on 401
-        const resp = await makeRequestWithTokenRefresh({
+        // Build headers
+        const headers = buildHeadersFromInput(ctx, input.headers);
+        const replacedDomainUrl = replaceDomainNameByEnvironment(input.url, ctx.apiEnv);
+        let notice = "";
+
+        try {
+          // query and parse apiSpec by specTitle and operationId
+          const openApiDoc = await queryAndParseOpenApiDoc(ctx, input.specTitle, input.operationId, RECALL_SPEC_WITH_FIELD_URL);
+
+          // Validate req parameters against OpenAPI spec
+          const reqParamValidation = validateRequestParametersFromHelper(ctx.apiEnv, replacedDomainUrl, openApiDoc, input.method, {
+            urlVariables: input.urlVariables,
+            urlQueryParams: input.urlQueryParams,
+            headers,
+            requestBody: input.requestBody,
+          });
+          if (!reqParamValidation.isValid) {
+            return {
+              content: [
+                { type: "text" as const, text: "Request validation failed:" },
+                { type: "text" as const, text: reqParamValidation.errors.join("\n") },
+              ],
+              isError: true,
+            };
+          }
+        } catch (error) {
+          // Sandbox only: eBay's production-only spec service may refuse sandbox tokens.
+          // Skip spec validation rather than blocking the sandbox call.
+          if (!(error instanceof DiscoveryUnavailableError)) {throw error;}
+          logger.warn("Spec validation skipped: discovery service unavailable for sandbox token");
+          notice = "Note: request was not validated against the OpenAPI spec (eBay's spec service does not accept sandbox tokens).\n\n";
+        }
+
+        const resp = await makeEbayRequest(ctx, {
           url : buildFinalUrl(replacedDomainUrl, input.urlVariables),
           method: input.method,
           headers,
@@ -258,16 +185,11 @@ function registerInvokeApiTool(server: McpServer): void {
 
         return {
           content: [
-            { type: "text" as const, text: resp.data ? (typeof resp.data === "string" ? resp.data : JSON.stringify(resp.data, null, 2)) : "No response body" },
+            { type: "text" as const, text: notice + (resp.data ? (typeof resp.data === "string" ? resp.data : JSON.stringify(resp.data, null, 2)) : "No response body") },
           ],
         };
       } catch (error) {
-        return {
-          content: [
-            { type: "text" as const, text: `Error in invokeOpenAPI tool: ${formatAxiosError(error)}` },
-          ],
-          isError: true,
-        };
+        return toolErrorResult(error, `Error in invokeOpenAPI tool: ${formatHttpError(error)}`);
       }
     },
   );

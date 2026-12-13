@@ -9,19 +9,18 @@ export enum ApiEnvironment {
   SANDBOX = "sandbox",
   PRODUCTION = "production"
 }
+
 /**
- * Utility to find ApiEnvironment by string value
- * Returns PRODUCTION if no match is found
+ * Resolve an ApiEnvironment from a string (normally the EBAY_API_ENV var).
+ * Returns PRODUCTION if no match is found, so the stricter production rules
+ * (read-only calls) apply whenever the value is missing or mistyped.
  */
-function findApiEnvironmentByValue(value: string): ApiEnvironment {
+export function findApiEnvironmentByValue(value: string | undefined): ApiEnvironment {
   const lowercaseValue = value?.toLowerCase();
   const matchedEnv = Object.entries(ApiEnvironment)
     .find(([_key, val]) => typeof val === "string" && val.toLowerCase() === lowercaseValue);
   return matchedEnv ? matchedEnv[1] as ApiEnvironment : ApiEnvironment.PRODUCTION;
 }
-
-export const USER_ENVIRONMENT = findApiEnvironmentByValue(process.env.EBAY_API_ENV || "");
-
 
 /**
  * Recall apiDoc url by prompt
@@ -41,7 +40,24 @@ export const DOMAIN_NAME = {
 };
 
 /**
- * List of supported calling methods, differentiated by api environment
+ * "apiz" domain (used by e.g. the Commerce Identity API), differentiated by api environment
+ */
+export const APIZ_DOMAIN_NAME = {
+  [ApiEnvironment.SANDBOX]: "apiz.sandbox.ebay.com",
+  [ApiEnvironment.PRODUCTION]: "apiz.ebay.com",
+};
+
+/**
+ * eBay OAuth authorize (sign-in) host, differentiated by api environment
+ */
+export const AUTH_DOMAIN_NAME = {
+  [ApiEnvironment.SANDBOX]: "auth.sandbox.ebay.com",
+  [ApiEnvironment.PRODUCTION]: "auth.ebay.com",
+};
+
+/**
+ * List of supported calling methods, differentiated by api environment.
+ * Production is deliberately read-only (GET).
  */
 export const SUPPORTED_CALLING_METHODS = {
   [ApiEnvironment.SANDBOX]: ["get", "put", "post", "delete", "options", "head", "patch", "trace"],
@@ -85,3 +101,35 @@ export const TOKEN_ENDPOINTS = {
   [ApiEnvironment.SANDBOX]: "https://api.sandbox.ebay.com/identity/v1/oauth2/token",
   [ApiEnvironment.PRODUCTION]: "https://api.ebay.com/identity/v1/oauth2/token",
 };
+
+/**
+ * eBay OAuth authorize endpoints by environment
+ */
+export const AUTHORIZE_ENDPOINTS = {
+  [ApiEnvironment.SANDBOX]: `https://${AUTH_DOMAIN_NAME[ApiEnvironment.SANDBOX]}/oauth2/authorize`,
+  [ApiEnvironment.PRODUCTION]: `https://${AUTH_DOMAIN_NAME[ApiEnvironment.PRODUCTION]}/oauth2/authorize`,
+};
+
+/**
+ * Commerce Identity API getUser endpoints by environment
+ */
+export const IDENTITY_USER_ENDPOINTS = {
+  [ApiEnvironment.SANDBOX]: `https://${APIZ_DOMAIN_NAME[ApiEnvironment.SANDBOX]}/commerce/identity/v1/user/`,
+  [ApiEnvironment.PRODUCTION]: `https://${APIZ_DOMAIN_NAME[ApiEnvironment.PRODUCTION]}/commerce/identity/v1/user/`,
+};
+
+/**
+ * Scope required to look up the signed-in eBay username.
+ * Always requested, even if EBAY_SCOPES leaves it out.
+ */
+export const IDENTITY_SCOPE = "https://api.ebay.com/oauth/api_scope/commerce.identity.readonly";
+
+/**
+ * Refresh the eBay access token when it has less than this long left.
+ */
+export const EBAY_TOKEN_REFRESH_MARGIN_SECONDS = 5 * 60;
+
+/**
+ * User-Agent sent on every eBay request
+ */
+export const USER_AGENT = "EBAY-API-MCP-Tool/1.0";

@@ -1,331 +1,194 @@
-# eBay API MCP Server
+# eBay API MCP Server on Cloudflare Workers
 
-Seamlessly integrate eBay's APIs into your AI assistant workflow. This MCP server enables Claude Desktop, Cursor, Cline, and other AI tools to discover and call eBay marketplace APIs directly.
+A remote, multi-user [MCP](https://modelcontextprotocol.io/) server for eBay's REST and GraphQL APIs, running on Cloudflare Workers. It's a port of eBay's stdio server ([`@ebay/npm-public-api-mcp`](https://github.com/eBay/npm-public-api-mcp)) with **eBay OAuth as the sign-in**:
 
-## Features
+- Each person who connects signs in to **their own eBay account**. Their tokens are stored encrypted in their own OAuth grant and never shared between users.
+- The Worker holds only **app credentials** (client ID/secret, RuName). There are no global or per-deployment eBay user tokens.
+- Works as a **custom connector in claude.ai**, and with any MCP client that supports streamable HTTP plus OAuth (dynamic client registration or Client ID Metadata Documents).
 
-- 🔍 **REST & GraphQL API Access** – Search, browse, and call both REST APIs (via OpenAPI specs) and GraphQL APIs (via schema discovery) using plain language
-- 💬 **Natural language interface** – Just describe what you want; no need to memorize endpoints
-- 🔑 **Simplified setup with automatic token management** – Just provide Client ID and Client Secret; the server handles OAuth token generation and refresh every ~2 hours
-- 🗝️ **Dual token mode** – Application tokens for public data, User tokens for private data
-- ⚡ **MCP Prompt support** – Enhanced AI assistant integration for both REST and GraphQL APIs
+## Tools
 
-## Prerequisites
+The same four tools and two prompts as the upstream server:
 
-- **Node.js 22 or higher** - Verify: `node --version`
-- **eBay Developer Account** - Sign up at [developer.ebay.com](https://developer.ebay.com/)
+| Tool | What it does |
+|---|---|
+| `query_ebay_api` | Search eBay's REST/OpenAPI specs in plain language |
+| `call_ebay_api` | Call a REST endpoint (validated against its OpenAPI spec first) |
+| `query_ebay_graphql` | Search eBay's GraphQL schema |
+| `call_ebay_graphql` | Run a GraphQL query (validated first) |
 
-## ⚠️ Important Limitations
+Prompts: `interpret_user_request`, `interpret_graphql_request`.
 
-**Sandbox Environment Not Supported**
+**Production is read-only:** REST `GET` only and GraphQL `query` only. Writes (`POST`/`PUT`/`DELETE`…, GraphQL mutations) are allowed only when `EBAY_API_ENV` is `sandbox`.
 
-This release does not officially support the eBay sandbox environment. While the `EBAY_API_ENV` configuration exists, we don't support sandbox for now.
+## How it works
 
-**Production Environment Restrictions**
-
-- **REST APIs**: Only GET requests are supported (read operations only)
-- **GraphQL API**: Only Query operations are supported (no Mutation operations)
-
-This MCP server is designed for safe, read-only access to production eBay data. Sandbox support and write operations may be added in future releases.
-
-## Quick Start
-
-Choose the setup option that works best for you:
-
-- **Option A (Recommended):** Use the published npm package — no build step required
-- **Option B:** Clone and build from source — useful if you want to modify or contribute to the server
-
----
-
-### Option A: Use Published npm Package (Recommended)
-
-Skip straight to getting credentials — no build step needed.
-
-#### Step 1: Get eBay Credentials
-
-**Client ID & Client Secret:**
-- Get from: [developer.ebay.com/my/keys](https://developer.ebay.com/my/keys)
-
-**Required Scopes:**
-- Depends on which APIs you need to access
-- Reference: [OAuth Scopes Documentation](https://developer.ebay.com/api-docs/static/oauth-scopes.html)
-
-**Refresh Token (optional, only for User Token mode):**
-- Reference: [OAuth Authorization Code Grant](https://developer.ebay.com/api-docs/static/oauth-auth-code-grant-request.html)
-
-#### Step 2: Configure Your MCP Client
-
-Add this configuration to your MCP client's config file. The server runs via `npx` — no installation or build step needed.
-
-**User Token Mode (for accessing private user data):**
-```json
-{
-  "mcpServers": {
-    "ebay-api": {
-      "command": "npx",
-      "args": ["-y", "@ebay/npm-public-api-mcp"],
-      "env": {
-        "EBAY_CLIENT_ID": "your_client_id",
-        "EBAY_CLIENT_SECRET": "your_client_secret",
-        "EBAY_TOKEN_TYPE": "user",
-        "EBAY_REFRESH_TOKEN": "your_refresh_token",
-        "EBAY_API_ENV": "production"
-      }
-    }
-  }
-}
 ```
-**Note:** In User Token Mode, scopes are inherited from your refresh token. You don't need to configure `EBAY_REQUIRED_SCOPES`.
-
-**Application Token Mode (for accessing public data):**
-```json
-{
-  "mcpServers": {
-    "ebay-api": {
-      "command": "npx",
-      "args": ["-y", "@ebay/npm-public-api-mcp"],
-      "env": {
-        "EBAY_CLIENT_ID": "your_client_id",
-        "EBAY_CLIENT_SECRET": "your_client_secret",
-        "EBAY_REQUIRED_SCOPES": "your_required_scopes",
-        "EBAY_TOKEN_TYPE": "application",
-        "EBAY_API_ENV": "production"
-      }
-    }
-  }
-}
-```
-**Note:** `EBAY_REQUIRED_SCOPES` is optional; omit it to default to `https://api.ebay.com/oauth/api_scope`.
-
-**Claude Code:**
-
-Use `claude mcp add` to register the server. Use `--scope user` for all projects or `--scope project` for the current project only.
-
-User Token Mode:
-```bash
-claude mcp add --scope user ebay-api \
-  -e EBAY_CLIENT_ID=your_client_id \
-  -e EBAY_CLIENT_SECRET=your_client_secret \
-  -e EBAY_TOKEN_TYPE=user \
-  -e EBAY_REFRESH_TOKEN=your_refresh_token \
-  -e EBAY_API_ENV=production \
-  -- npx -y @ebay/npm-public-api-mcp
+claude.ai ──/mcp──▶ Worker (OAuthProvider) ──▶ EbayMCP Durable Object (one per MCP session)
+    │                    │                           └─ tools call eBay with this.props.accessToken
+    │   /authorize ◀─────┘ approval page
+    └──▶ auth.ebay.com (sign in) ──▶ /callback ──▶ code exchange + getUser ──▶ MCP tokens issued
 ```
 
-Application Token Mode:
-```bash
-claude mcp add --scope user ebay-api \
-  -e EBAY_CLIENT_ID=your_client_id \
-  -e EBAY_CLIENT_SECRET=your_client_secret \
-  -e EBAY_TOKEN_TYPE=application \
-  -e EBAY_REQUIRED_SCOPES=your_required_scopes \
-  -e EBAY_API_ENV=production \
-  -- npx -y @ebay/npm-public-api-mcp
-```
+| Route | Purpose |
+|---|---|
+| `/mcp` | MCP, streamable HTTP. Requires an OAuth access token |
+| `/authorize` | Approval page, then redirect to eBay's sign-in |
+| `/callback` | eBay redirects here (your RuName's accepted URL) |
+| `/token`, `/register` | OAuth token endpoint; dynamic client registration |
+| `/.well-known/oauth-*` | OAuth discovery metadata |
 
-#### Step 3: Restart Your MCP Client
+**Tokens.** `/callback` exchanges eBay's code for a user access token (~2 h) and refresh token (~18 months), looks up the eBay username with the Commerce Identity API, and stores `{ username, accessToken, refreshToken, expiresAt }` in the grant. The MCP access token is always set to expire about 5 minutes before the eBay token. When the client refreshes, the Worker refreshes the eBay token if it has under 15 minutes left. If eBay has revoked the refresh token, the grant is revoked too and the client signs in again. If a tool call gets a 401 from eBay, the tool returns a "reconnect" message instead of failing.
 
-Restart your MCP client to load the server.
+**Specs aren't bundled.** eBay serves OpenAPI specs and the GraphQL schema from its hosted discovery service (`api.ebay.com/developer/mcp/...`) at runtime, so there's nothing to put in R2. The bundle is about 800 KB gzipped.
 
----
+## Setup
 
-### Option B: Build from Source
+You need a Cloudflare account and an eBay developer account with a keyset for each environment you want: **Production**, **Sandbox**, or both.
 
-Use this option if you want to modify the server or contribute to the project.
+### 1. Create a RuName for each environment
 
-#### Step 1: Clone and Build
+eBay identifies your OAuth redirect by a **RuName** (a string like `Jane_Doe-JaneDoeA-MyApp-abcdefgh`), not a URL. The RuName's *accepted URL* is where eBay sends users back to, which must be this Worker's `/callback`.
+
+| Environment | Worker | Accepted URL / declined URL |
+|---|---|---|
+| Production | `ebay-mcp` | `https://ebay-mcp.<your-subdomain>.workers.dev/callback` |
+| Sandbox | `ebay-mcp-sandbox` | `https://ebay-mcp-sandbox.<your-subdomain>.workers.dev/callback` |
+
+(For the current deployment the subdomain is `techman`, so: `https://ebay-mcp.techman.workers.dev/callback`.)
+
+For **each** keyset (Production, then Sandbox):
+
+1. Go to [developer.ebay.com/my/keys](https://developer.ebay.com/my/keys) and click **User Tokens** next to the keyset.
+2. Under **Get a Token from eBay via Your Application**, click **Add eBay Redirect URL**.
+3. Fill in:
+   - **Display Title**: what users see on eBay's consent screen.
+   - **Privacy Policy URL**: required by eBay.
+   - **Your auth accepted URL**: the `/callback` URL from the table.
+   - **Your auth declined URL**: the same `/callback` URL. The Worker shows a "sign-in cancelled" page.
+   - Make sure the redirect is **OAuth Enabled** (not "Auth'n'auth").
+4. **Save**, then copy the **RuName** string shown in the list. That's your `EBAY_RUNAME`.
+
+> eBay only enables a Production keyset after you either subscribe to **Marketplace Account Deletion** notifications or apply for an exemption (developer.ebay.com > Alerts & Notifications). Sandbox keysets don't need this.
+
+### 2. Choose scopes
+
+`EBAY_SCOPES` in `wrangler.jsonc` (space-separated) is what users are asked to grant. Every scope must be enabled on your keyset: the **User Tokens** page lists them under "OAuth Scopes". Otherwise eBay rejects the sign-in with `invalid_scope`. `https://api.ebay.com/oauth/api_scope/commerce.identity.readonly` is always added, because the Worker needs it to read the username.
+
+The defaults are read-only seller scopes for production and read/write scopes for sandbox. Sandbox and production use the same scope URLs.
+
+### 3. Install and set secrets
 
 ```bash
-git clone https://github.com/eBay/npm-public-api-mcp.git
-cd npm-public-api-mcp
-
-# Install dependencies and build
 npm install
-npm run build
 ```
 
-**Requirements:** Node.js 22+
+Each environment has its own secrets. The names are the same everywhere:
 
-#### Step 2: Get eBay Credentials
+| Secret | Value |
+|---|---|
+| `EBAY_CLIENT_ID` | App ID (Client ID) of the keyset |
+| `EBAY_CLIENT_SECRET` | Cert ID (Client Secret) of the keyset |
+| `EBAY_RUNAME` | The RuName string from step 1 |
+| `COOKIE_ENCRYPTION_KEY` | 32+ random characters; signs the "remember this approval" cookie |
 
-Same as Option A — see [Step 1](#step-1-get-ebay-credentials) above.
+**Production** (`ebay-mcp`, the top-level config):
 
-#### Step 3: Configure Your MCP Client
-
-Same as Option A, but replace `command` and `args` with your local build path:
-
-```json
-"command": "node",
-"args": ["/absolute/path/to/npm-public-api-mcp/dist/index.js"]
+```bash
+npx wrangler secret put EBAY_CLIENT_ID --env=""
+npx wrangler secret put EBAY_CLIENT_SECRET --env=""
+npx wrangler secret put EBAY_RUNAME --env=""
+openssl rand -hex 32 | npx wrangler secret put COOKIE_ENCRYPTION_KEY --env=""
 ```
 
-For Claude Code, replace `-- npx -y @ebay/npm-public-api-mcp` with `-- node /absolute/path/to/npm-public-api-mcp/dist/index.js`. All environment variables remain the same.
+**Sandbox** (`ebay-mcp-sandbox`):
 
-#### Step 4: Restart Your MCP Client
-
-Restart your MCP client to load the server.
-
-## Configuration Reference
-
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `EBAY_CLIENT_ID` | ✅ Yes | eBay application Client ID |
-| `EBAY_CLIENT_SECRET` | ✅ Yes | eBay application Client Secret |
-| `EBAY_TOKEN_TYPE` | No | `"application"` (default) or `"user"` |
-| `EBAY_REFRESH_TOKEN` | Conditional | Required when `EBAY_TOKEN_TYPE="user"` |
-| `EBAY_REQUIRED_SCOPES` | No | OAuth scopes (Application Token mode only). For multiple scopes, separate them with spaces, e.g., `"https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory"` |
-| `EBAY_API_ENV` | No | `"production"` (sandbox not supported) |
-
-## Tools and Prompts
-
-This server exposes four primary tools and two MCP prompts to your AI assistant.
-
-### `query_ebay_api` — REST API Discovery
-
-Searches eBay's OpenAPI specifications using a natural language prompt. Use this to explore available APIs, look up endpoint parameters, or find the right API for a task.
-
-```
-Find eBay APIs related to product listings
-What parameters does the Browse API's getItem endpoint require?
-Which API should I use to search for items by keyword?
+```bash
+npx wrangler secret put EBAY_CLIENT_ID --env sandbox
+npx wrangler secret put EBAY_CLIENT_SECRET --env sandbox
+npx wrangler secret put EBAY_RUNAME --env sandbox
+openssl rand -hex 32 | npx wrangler secret put COOKIE_ENCRYPTION_KEY --env sandbox
 ```
 
-### `call_ebay_api` — REST API Invocation
+(`--env=""` targets the top-level config explicitly and silences Wrangler's multi-environment warning.) You can also set these in the Cloudflare dashboard: Workers & Pages > the Worker > Settings > Variables and Secrets, type **Secret**.
 
-Executes actual calls to eBay's APIs and returns live marketplace data. Typically used after `query_ebay_api` has identified the right endpoint.
+### 4. Deploy
 
-```
-Search for iPhone 15 listings on eBay and show me the top 5 results
-Get details for eBay item ID 123456789
-Show me eBay's taxonomy categories for electronics
-```
-
-### `query_ebay_graphql` — GraphQL Schema Discovery
-
-Searches eBay's GraphQL schema using a natural language prompt. Use this to explore available queries, mutations, types, and fields, or find the right operation for a task.
-
-```
-What fields are available on the Order type?
-Which query should I use to get item details by ID?
-What mutations are available for managing listings?
+```bash
+npm run deploy           # production  -> https://ebay-mcp.<subdomain>.workers.dev
+npm run deploy:sandbox   # sandbox     -> https://ebay-mcp-sandbox.<subdomain>.workers.dev
 ```
 
-### `call_ebay_graphql` — GraphQL Query Execution
+Each environment gets its own KV namespace for OAuth data (`OAUTH_KV`). The IDs are in `wrangler.jsonc`; on a different Cloudflare account, create your own with `npx wrangler kv namespace create ebay-mcp-oauth` and swap the IDs in.
 
-Executes actual GraphQL queries against eBay's API and returns live marketplace data. Typically used after `query_ebay_graphql` has identified the right operation and its required fields.
+Open the Worker's root URL to check it's up. It shows the MCP URL to use.
 
+### 5. Add it to claude.ai
+
+1. In claude.ai, go to **Settings > Connectors > Add custom connector**.
+2. Name it (for example "eBay") and enter the URL: `https://ebay-mcp.<subdomain>.workers.dev/mcp`. Use the `ebay-mcp-sandbox` URL for sandbox.
+3. Click **Connect**. You'll see this server's approval page, then eBay's sign-in. Sign in with the eBay account you want Claude to use.
+4. Each person in your org connects with their own eBay account. Nobody shares tokens.
+
+To switch eBay accounts, disconnect and connect again. eBay may sign you in automatically if you're already logged in to eBay in that browser, so sign out at ebay.com first.
+
+## Local development
+
+```bash
+cp .dev.vars.example .dev.vars   # fill in real keyset values
+npm run dev                      # http://localhost:8787, production config
+npx wrangler dev --env sandbox   # sandbox config; reads .dev.vars.sandbox if present
 ```
-Get the title, price, and seller info for listing ID 123456789
-Search for iPhone 15 items and return the top 5 with prices
-Fetch my active orders and their current status
+
+eBay only redirects to the https URL registered on the RuName, so a full sign-in can't land on `localhost`. Use `wrangler dev` for everything up to the eBay redirect, and test the full sign-in on a deployed Worker (the sandbox one is a good place).
+
+### Tests
+
+```bash
+npm run typecheck
+npm test            # unit tests (vitest)
+npm run test:e2e    # end-to-end: the bundled Worker in Miniflare/workerd, with eBay mocked
 ```
 
-You can ask in natural language — the AI selects and sequences the tools automatically.
+The e2e suite runs the real build through dynamic client registration, the approval page, the eBay redirect (it checks the RuName and scopes), `/callback`, and token exchange, for **two different eBay users at once**. It then checks:
 
-## MCP Prompts
+- each session only ever sees its own eBay token (REST and GraphQL)
+- with a forced 60-second MCP token TTL, an MCP refresh triggers an eBay refresh and the **running** session switches to the new token
+- a 401 from eBay gives the "reconnect" tool message
+- a revoked eBay refresh token revokes the MCP grant
+- production refuses REST writes and GraphQL mutations
 
-This server registers two MCP prompts to help the client turn broad user requests into the right tool calls — one for REST APIs and one for GraphQL.
+### Testing with MCP Inspector against a deployed Worker
 
-### `interpret_user_request` — REST API Request Interpretation
+```bash
+npx @modelcontextprotocol/inspector
+```
 
-Accepts the user's original request as `user_input` and returns guidance that helps the MCP client decide when to use `query_ebay_api`, when to use `call_ebay_api`, and how to phrase discovery queries.
+Choose **Streamable HTTP**, enter `https://ebay-mcp-sandbox.<subdomain>.workers.dev/mcp`, and use **Open Auth Settings > Quick OAuth Flow**. Sign in with a sandbox test user (create them at developer.ebay.com > Sandbox > Users). To check isolation, connect a second Inspector in a private window as a different test user and call `call_ebay_api` on `https://apiz.ebay.com/commerce/identity/v1/user/` from each: every session returns its own username.
 
-Typical use cases:
+### Forcing a short token lifetime
 
-- Convert abstract requests into concrete eBay REST API actions
-- Decide whether to search API specifications first or invoke a known endpoint directly
-- Improve the natural-language prompt sent to `query_ebay_api`
+Two optional vars help exercise refresh on a deployed Worker. Add them under `vars` or with `wrangler secret put`:
 
-### `interpret_graphql_request` — GraphQL Request Interpretation
+| Var | Effect |
+|---|---|
+| `MCP_ACCESS_TOKEN_TTL_SECONDS` | Caps the MCP access token lifetime (min 60), so clients refresh often |
+| `EBAY_REFRESH_THRESHOLD_SECONDS` | Refresh the eBay token on MCP refresh if it has less than this long left (default 900). Set it to `7200` to refresh at eBay on every MCP refresh |
+| `EBAY_MCP_DEBUG` | `"true"` logs debug output (see `npx wrangler tail`) |
 
-Accepts the user's original request as `user_input` and returns guidance that helps the MCP client decide when to use `query_ebay_graphql`, when to use `call_ebay_graphql`, and how to approach schema discovery.
+## Notes
 
-Typical use cases:
+- **Sandbox and discovery.** eBay's spec and GraphQL-schema services exist only on production `api.ebay.com`. If they refuse a sandbox token, `call_ebay_api` and `call_ebay_graphql` skip pre-validation (and say so) and still call the sandbox API. The two `query_*` tools return an explanatory error.
+- **Token safety.** `call_ebay_api` rewrites any URL to `https://api.(sandbox.)ebay.com` (or `apiz.`), so a user's token is never sent to another host. The `Authorization` header always comes from the session and can't be overridden.
+- **Logs.** `npx wrangler tail` (add `--env sandbox` for sandbox). Tokens are never logged.
 
-- Convert abstract requests into specific eBay GraphQL operations
-- Decide whether to explore the schema first or execute a known query directly
-- Improve the natural-language prompt sent to `query_ebay_graphql`
+### Changes from the upstream stdio server
 
-### How to Use These Prompts
-
-| Prompt | Claude Code | GitHub Copilot |
-|--------|-------------|----------------|
-| REST | `/ebay-api:interpret_user_request` | `/mcp.ebay-api.interpret_user_request` |
-| GraphQL | `/ebay-api:interpret_graphql_request` | `/mcp.ebay-api.interpret_graphql_request` |
-
-Prompt support depends on the MCP client integration. If prompts are not exposed, use the tools directly.
-
-## Usage Examples
-
-Once connected, ask your AI assistant in natural language:
-
-**Note**: You don't need to specify whether you want REST or GraphQL — the MCP explores both and automatically picks the most appropriate API.
-
-- **"Find eBay APIs for listing products"** — searches both REST and GraphQL APIs
-- **"What scope permissions do I need to access my watch list?"** — looks up required OAuth scopes
-- **"What information can I query using userSavedSearches?"** — explores the GraphQL schema
-- **"Retrieve order details for IDs ORD-001 and ORD-002"** — executes a real API call
-
-## OAuth Authentication Modes
-
-| Mode | Use case | Requirements |
-|------|----------|--------------|
-| **User Token** | Private user data (inventory, orders, account info) | Client ID, Client Secret, Refresh Token — scopes inherited from the refresh token |
-| **Application Token** | Public marketplace data | Client ID, Client Secret, optional `EBAY_REQUIRED_SCOPES` |
-
-Both modes handle token refresh automatically. For the OAuth flows behind each mode, see [Authorization Code Grant](https://developer.ebay.com/api-docs/static/oauth-auth-code-grant-request.html) and [Client Credentials Grant](https://developer.ebay.com/api-docs/static/oauth-client-credentials-grant.html).
-
-## 🔒 Security Best Practices
-
-### Protect Your Credentials
-- ✅ Never commit credentials to version control
-- ✅ Use environment variables or secure vaults for production
-- ✅ Rotate Client Secrets periodically
-
-### Token Security
-- Refresh tokens are long-lived — store them securely
-- Application tokens auto-expire after ~2 hours (the server handles refresh)
-- Never share tokens publicly or in screenshots
-
-## 🔍 Troubleshooting
-
-**MCP Server Not Appearing:**
-- If using Option A (npx): verify your Node.js version is 22+ and that `npx` is available
-- If using Option B (source build): verify `dist/index.js` exists (run `npm run build`) and check the absolute path in your config
-- Restart your MCP client
-
-**Authentication Failed (401):**
-- Verify credentials are correct
-- For application token mode, check `EBAY_REQUIRED_SCOPES` includes necessary permissions
-- For user token mode, ensure refresh token is valid
-
-**Token Retrieval Failed (IDE launched from GUI):**
-- IDEs launched from the GUI (e.g., VS Code, Cursor) may not inherit shell environment variables, causing credentials to be unresolved and token requests to fail.
-- **Fix (quickest):** Hardcode the credential values directly in the config file — just do not commit them to version control.
-- **Fix (alternative):** Launch your IDE from the terminal so it inherits the shell environment. VS Code and Cursor support this natively after a one-time CLI install from the Command Palette.
-
-**API Call Failed:**
-- Verify that you are using the production environment
-- Use only REST GET requests or GraphQL Query operations; write operations are not supported
-- Check your eBay account has the required API access
-
-## Release Notes (v1.2.0)
-
-If you previously used an earlier version of this MCP server, here is what has been added in this release:
-
-- **GraphQL API Support** – Adds schema discovery and query execution alongside existing REST API support
-- **GraphQL MCP Prompt** – Adds `interpret_graphql_request` alongside the existing REST API prompt
-
-## Resources
-
-- 🔐 **[Get eBay Credentials](https://developer.ebay.com/my/keys)** - Client ID & Secret
-- 📚 **[eBay API Documentation](https://developer.ebay.com/)** - Complete API reference
-- 🔧 **[MCP Protocol](https://modelcontextprotocol.io/)** - Learn about MCP
-
-**Happy testing! 🎉**
+- Transport: stdio replaced by streamable HTTP at `/mcp`, using the Cloudflare Agents SDK (`McpAgent`, one Durable Object per session).
+- Auth: application-token mode, `EBAY_TOKEN_TYPE`, `EBAY_REFRESH_TOKEN` and `EBAY_REQUIRED_SCOPES` removed. eBay OAuth (authorization code) per user, via `@cloudflare/workers-oauth-provider`.
+- `EBAY_API_DOC_URL_FILE` (local spec files turned into per-operation tools) removed: it reads local files, which a multi-user remote server can't do.
+- Node-only dependencies replaced: axios with `fetch`, Ajv (which needs `eval`) with `@cfworker/json-schema`, the file logger with `console`. swagger-parser and dotenv removed.
 
 ## License
 
-Apache 2.0 - See [LICENSE][license-url] for more information.
-
-[license-url]:https://github.com/eBay/npm-public-api-mcp/blob/main/LICENSE.txt
+Apache 2.0. See [LICENSE.txt](LICENSE.txt). Based on [eBay/npm-public-api-mcp](https://github.com/eBay/npm-public-api-mcp).

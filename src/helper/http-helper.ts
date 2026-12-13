@@ -1,49 +1,85 @@
 /**
- * Helper functions for HTTP requests
+ * Helper functions for HTTP requests (fetch-based; axios's Node adapter does not run reliably on Workers)
  */
-import axios, { type AxiosRequestConfig, type AxiosResponse } from "axios";
-import { type OpenAPIV3 } from "openapi-types";
-import https from "https";
-import { ApiEnvironment, DOMAIN_NAME, USER_ENVIRONMENT } from "../constant/constants.js";
-import { getAccessToken, handle401Error } from "./token-manager.js";
-import {logger} from "./logger.js";
-const SCHEMA_REQUEST_BODY = "requestBody";
+import { APIZ_DOMAIN_NAME, ApiEnvironment, DOMAIN_NAME, USER_AGENT } from "../constant/constants.js";
+import { DiscoveryUnavailableError, EbayReauthError, REAUTH_TOOL_MESSAGE, type EbayContext } from "./ebay-context.js";
+import { logger } from "./logger.js";
+const REQUEST_TIMEOUT_MS = 30_000;
 
+export interface HttpRequestConfig {
+  url: string;
+  method: string;
+  headers?: Record<string, string>;
+  params?: Record<string, unknown>;
+  data?: unknown;
+}
 
-/**
- * Format axios error message for consistent error output
- */
-export function formatAxiosError(error: unknown): string {
-  let errorMessage = `Error in invokeAPI tool: ${error instanceof Error ? error.message : String(error)}`;
-  if (axios.isAxiosError(error)) {
-    if (error?.response?.data) {
-      errorMessage = JSON.stringify(error.response.data, null, 2);
-    }
-  }
-  return errorMessage;
+export interface HttpResponse<T = any> {
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+  data: T;
 }
 
 /**
- * needSetHostByEnv indicates whether to set the Host header based on the environment : If false, it uses the default production domain
- * Build headers from input headers and fill with default headers
+ * Non-2xx response from eBay
  */
-export async function buildHeadersFromInput(inputHeaders: Record<string, string[]> | undefined, needSetHostByEnv : boolean): Promise<Record<string, string>> {
+export class EbayHttpError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly statusText: string,
+    public readonly data: unknown,
+    public readonly url: string,
+  ) {
+    super(`Request failed with status code ${status}`);
+    this.name = "EbayHttpError";
+  }
+}
+
+/**
+ * Format an HTTP error message for consistent error output
+ */
+export function formatHttpError(error: unknown): string {
+  if (error instanceof EbayHttpError && error.data !== undefined && error.data !== "") {
+    return typeof error.data === "string" ? error.data : JSON.stringify(error.data, null, 2);
+  }
+  return `Error in invokeAPI tool: ${error instanceof Error ? error.message : String(error)}`;
+}
+
+/**
+ * Standard tool result for a failure. A 401 from eBay becomes a clear "reconnect" message.
+ */
+export function toolErrorResult(error: unknown, text: string) {
+  if (error instanceof EbayReauthError) {
+    return { content: [{ type: "text" as const, text: REAUTH_TOOL_MESSAGE }], isError: true };
+  }
+  return { content: [{ type: "text" as const, text }], isError: true };
+}
+
+/**
+ * Build headers from input headers and fill with default headers.
+ * (No manual Host header: fetch derives it from the URL.)
+ */
+export function buildHeadersFromInput(ctx: EbayContext, inputHeaders: Record<string, string[]> | undefined): Record<string, string> {
   const headers: Record<string, string> = {};
   if (inputHeaders) {
     for (const [key, value] of Object.entries(inputHeaders)) {
       headers[key] = Array.isArray(value) ? value[0] : value;
     }
   }
-  // Add default headers
-  await fillDefaultHeaderInfo(headers, needSetHostByEnv);
+  // Add default headers (overrides any caller-supplied Authorization)
+  fillDefaultHeaderInfo(ctx, headers);
   return headers;
 }
 
-export async function fillDefaultHeaderInfo(headers: Record<string, string>, needSetHostByEnv : boolean): Promise<void> {
-  headers["Host"] = needSetHostByEnv ? DOMAIN_NAME[USER_ENVIRONMENT] : DOMAIN_NAME[ApiEnvironment.PRODUCTION] ;
-  headers["User-Agent"] = "EBAY-API-MCP-Tool/1.0";
-  const token = await getAccessToken();
-  headers["Authorization"] = `Bearer ${token}`;
+export function fillDefaultHeaderInfo(ctx: EbayContext, headers: Record<string, string>): void {
+  // Drop any caller-supplied Host/Authorization variants regardless of case
+  for (const key of Object.keys(headers)) {
+    const lower = key.toLowerCase();
+    if (lower === "host" || lower === "authorization") {delete headers[key];}
+  }
+  headers["User-Agent"] = USER_AGENT;
+  headers["Authorization"] = `Bearer ${ctx.getAccessToken()}`;
   headers["Content-Type"] = headers["Content-Type"] || "application/json";
 }
 
@@ -53,143 +89,104 @@ export async function fillDefaultHeaderInfo(headers: Record<string, string>, nee
 export function buildFinalUrl(url: string, urlVariables: Record<string, unknown> | undefined): string {
   if (urlVariables) {
     for (const [key, value] of Object.entries(urlVariables)) {
-      url = url.replace(new RegExp(`%7B${key}%7D`, "g"), encodeURIComponent(String(value)));
+      url = url.replace(new RegExp(`%7B${escapeRegExp(key)}%7D`, "g"), encodeURIComponent(String(value)));
     }
   }
   return url;
 }
 
-/**
- * replace url domain name by environment
- */
-export function replaceDomainNameByEnvironment(url: string): string {
-  try {
-    const urlObj = new URL(url);
-    const currentHostname = urlObj.hostname;
-    const expectedDomain = DOMAIN_NAME[USER_ENVIRONMENT];
-    if (currentHostname !== expectedDomain) {
-      urlObj.hostname = expectedDomain;
-      return urlObj.toString();
-    }
-    return url;
-  } catch (error) {
-    // Fallback to string replacement if URL parsing fails
-    const expectedDomain = DOMAIN_NAME[USER_ENVIRONMENT];
-    for (const [env, domain] of Object.entries(DOMAIN_NAME)) {
-      if (env !== USER_ENVIRONMENT && url.includes(domain)) {
-        return url.replace(domain, expectedDomain);
-      }
-    }
-    return url;
-  }
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
- * Build base URL from OpenAPI servers object
+ * Replace url domain name by environment, and force https.
+ * The user's token must only ever go to eBay API hosts: apiz.* URLs keep the apiz host
+ * for the current environment, everything else is pinned to api.(sandbox.)ebay.com.
  */
-export function buildBaseUrlFromOpenApi(openapi: OpenAPIV3.Document): string {
-  const serverObj = openapi.servers?.[0] || { url: "" };
-  let baseUrl = serverObj.url;
-  if (serverObj.variables) {
-    for (const [key, value] of Object.entries(serverObj.variables)) {
-      baseUrl = baseUrl.replace(`{${key}}`, value.default);
-    }
-  }
-  return replaceDomainNameByEnvironment(baseUrl);
+export function replaceDomainNameByEnvironment(url: string, apiEnv: ApiEnvironment): string {
+  const urlObj = new URL(url);
+  const isApiz = Object.values(APIZ_DOMAIN_NAME).includes(urlObj.hostname);
+  urlObj.protocol = "https:";
+  urlObj.port = "";
+  urlObj.username = "";
+  urlObj.password = "";
+  urlObj.hostname = isApiz ? APIZ_DOMAIN_NAME[apiEnv] : DOMAIN_NAME[apiEnv];
+  return urlObj.toString();
 }
 
 /**
- * Resolve path variables in a URL pattern
+ * Append query params to a URL (axios-style: skips undefined/null, repeats arrays)
  */
-export function resolvePath(pathPattern: string, pathVariables?: Record<string, string | number>): string {
-  if (!pathVariables) {
-    return pathPattern;
-  }
-
-  return pathPattern.replace(/{([^}]+)}/g, (match, key) => {
-    const value = pathVariables[key];
-    if (value === undefined) {
-      throw new Error(`Missing path variable: ${key}`);
-    }
-    return String(value);
-  });
-}
-
-/**
- * Prepare request data
- */
-export async function prepareRequestData(
-  input: Record<string, unknown>,
-  operation: OpenAPIV3.OperationObject,
-  path: string,
-): Promise<{ resolvedPath: string; headers: Record<string, string>; params: Record<string, unknown>; data: unknown; }> {
-  let resolvedPath = path;
-  const headers: Record<string, string> = {};
-  const params: Record<string, unknown> = {};
-  let data: unknown = undefined;
-  const pathParams: Record<string, string> = {};
-
-  let prop = input.properties as Record<string, unknown> || {};
-  Object.entries(prop).forEach(([key, value]) => {
-    if (key === SCHEMA_REQUEST_BODY) {
-      data = value;
+export function appendParams(url: string, params?: Record<string, unknown>): string {
+  if (!params) {return url;}
+  const urlObj = new URL(url);
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null) {continue;}
+    if (Array.isArray(value)) {
+      value.forEach(v => urlObj.searchParams.append(key, String(v)));
+    } else if (typeof value === "object") {
+      urlObj.searchParams.append(key, JSON.stringify(value));
     } else {
-      const paramDef = operation.parameters?.find(p =>
-        !("$ref" in p) && p.name === key) as OpenAPIV3.ParameterObject | undefined;
-      if (paramDef) {
-        if (paramDef.in === "header") {
-          headers[key] = String(value);
-        } else if (paramDef.in === "query") {
-          params[key] = value;
-        } else if (paramDef.in === "path") {
-          pathParams[key] = String(value);
-        }
-      }
+      urlObj.searchParams.append(key, String(value));
     }
-  });
-  await fillDefaultHeaderInfo(headers, false);
-  if (Object.keys(pathParams).length > 0) {
-    resolvedPath = resolvePath(resolvedPath, pathParams);
   }
-  return { resolvedPath, headers, params, data };
+  return urlObj.toString();
 }
 
 /**
- * Make an HTTP request with automatic token refresh on 401 errors
- * @param config - Axios request configuration
- * @param retryOn401 - Whether to retry on 401 error (default: true)
- * @returns Promise<AxiosResponse>
+ * Make an HTTP request to eBay.
+ *
+ * There is no refresh-and-retry on 401 any more: the token belongs to the user's MCP
+ * session and is refreshed when the MCP client refreshes its own token. A 401 here means
+ * the eBay grant was revoked or has expired, so it raises EbayReauthError.
+ *
+ * @param discovery - true for eBay's hosted discovery/validation endpoints (production-only);
+ *                    in sandbox, a 401 from them raises DiscoveryUnavailableError instead.
  */
-export async function makeRequestWithTokenRefresh(
-  config: AxiosRequestConfig,
-  retryOn401: boolean = true
-): Promise<AxiosResponse> {
-  try {
-    return await axios.request(config);
-  } catch (error) {
-    // Check if it's a 401 error and we should retry
-    if (axios.isAxiosError(error) && error.response?.status === 401 && retryOn401) {
-      logger.error("Received 401 Unauthorized, attempting to refresh token and retry...");
+export async function makeEbayRequest(
+  ctx: EbayContext,
+  config: HttpRequestConfig,
+  options: { discovery?: boolean } = {},
+): Promise<HttpResponse> {
+  const method = config.method.toUpperCase();
+  const url = appendParams(config.url, config.params);
+  const hasBody = config.data !== undefined && config.data !== null && method !== "GET" && method !== "HEAD";
 
-      try {
-        // Refresh the token
-        const newToken = await handle401Error();
+  const response = await fetch(url, {
+    method,
+    headers: config.headers,
+    body: hasBody ? (typeof config.data === "string" ? config.data : JSON.stringify(config.data)) : undefined,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
 
-        // Update the Authorization header with the new token
-        if (!config.headers) {
-          config.headers = {};
-        }
-        config.headers['Authorization'] = `Bearer ${newToken}`;
+  const text = await response.text();
+  const data = parseBody(text);
+  const headers: Record<string, string> = {};
+  response.headers.forEach((value, key) => { headers[key] = value; });
 
-        // Retry the request with the new token (but don't retry again if it fails)
-        return await axios.request(config);
-      } catch (refreshError) {
-        logger.error("Failed to refresh token or retry request:", refreshError);
-        throw refreshError;
+  if (!response.ok) {
+    if (response.status === 401) {
+      if (options.discovery && ctx.apiEnv === ApiEnvironment.SANDBOX) {
+        throw new DiscoveryUnavailableError(response.status);
       }
+      logger.warn(`eBay returned 401 for ${method} ${new URL(url).pathname}`);
+      throw new EbayReauthError();
     }
+    throw new EbayHttpError(response.status, response.statusText, data, url);
+  }
 
-    // If not a 401 or retry is disabled, re-throw the original error
-    throw error;
+  return { status: response.status, statusText: response.statusText, headers, data };
+}
+
+/**
+ * Like axios: try JSON, fall back to the raw text
+ */
+function parseBody(text: string): unknown {
+  if (text === "") {return "";}
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
   }
 }

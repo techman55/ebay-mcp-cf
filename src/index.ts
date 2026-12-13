@@ -1,75 +1,93 @@
-#!/usr/bin/env node
-// Load environment variables from .env file
-import * as dotenv from "dotenv";
-dotenv.config();
-
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { registerOpenApiTools } from "./service/openapi-service.js";
-import { registerGraphQLTools } from "./service/graphql-service.js";
-import { initializeTokenManager } from "./helper/token-manager.js";
+/**
+ * eBay API MCP server on Cloudflare Workers.
+ *
+ *   /mcp                         MCP over streamable HTTP (needs an OAuth access token)
+ *   /authorize, /callback        eBay sign-in (src/auth/auth-handler.ts)
+ *   /token, /register            OAuth token endpoint and dynamic client registration
+ *   /.well-known/...             OAuth discovery metadata
+ *
+ * The Worker holds only app credentials. Each user's eBay tokens live, encrypted, in their
+ * own OAuth grant and reach the tools as this.props.
+ */
+import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
+import { EbayMCP } from "./mcp-agent.js";
+import { ebayAuthHandler } from "./auth/auth-handler.js";
+import { tokenExchangeCallback } from "./auth/token-exchange.js";
+import { type EbayProps } from "./auth/ebay-oauth.js";
 import { logger } from "./helper/logger.js";
 
+export { EbayMCP };
+
+const MCP_ROUTE = "/mcp";
+const mcpHandler = EbayMCP.serve(MCP_ROUTE);
+
+/** Matches eBay's ~18-month refresh tokens, so clients aren't silently dropped after 90 days */
+const CLIENT_REGISTRATION_TTL_SECONDS = 547 * 24 * 60 * 60;
 
 /**
- * Main function to initialize and run the eBay API MCP Server
- * This server exposes eBay API endpoints as MCP tools for access via AI models
+ * API handler: runs only after OAuthProvider has validated the bearer token.
+ * Pushes the token's props into an existing session before handing over (see EbayMCP.syncProps).
  */
-async function main(): Promise<void> {
-  logger.info("Starting eBay API MCP Server...");
-  logger.info(`Log file location: ${logger.getLogFilePath()}`);
+const apiHandler = {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const props = (ctx as ExecutionContext & { props?: EbayProps }).props;
+    const sessionId = request.headers.get("mcp-session-id");
+    if (sessionId && props?.accessToken) {
+      try {
+        // Same Durable Object name EbayMCP.serve() uses for a streamable-http session
+        const stub = env.MCP_OBJECT.get(env.MCP_OBJECT.idFromName(`streamable-http:${sessionId}`));
+        await stub.syncProps(props);
+      } catch (error) {
+        logger.warn("Could not sync session props", error instanceof Error ? error.message : String(error));
+      }
+    }
+    return mcpHandler.fetch(request, env, ctx);
+  },
+};
 
-  // Initialize token manager (validates configuration)
-  initializeTokenManager();
-  const server = initServer();
+/**
+ * OAuthProvider needs the canonical resource URL up front, which depends on the hostname
+ * the Worker is reached on (workers.dev, a custom domain, or localhost under wrangler dev).
+ * Build one per origin, lazily.
+ */
+const providers = new Map<string, OAuthProvider<Env>>();
 
-  try {
-    // Register the OpenAPI tools with the server
-    await registerOpenApiTools(server);
-    logger.info("Successfully registered OpenAPI tools");
-
-    // Register the GraphQL tools with the server
-    await registerGraphQLTools(server);
-    logger.info("Successfully registered GraphQL tools");
-
-    // Create and connect server transport
-    const transport = new StdioServerTransport();
-    await server.connect(transport);
-    logger.info("eBay API MCP Server running on stdio transport");
-
-  } catch (error) {
-    logger.error("Error starting MCP server", error);
-    process.exit(1);
+function providerFor(origin: string): OAuthProvider<Env> {
+  let provider = providers.get(origin);
+  if (!provider) {
+    provider = new OAuthProvider<Env>({
+      apiRoute: MCP_ROUTE,
+      apiHandler,
+      defaultHandler: ebayAuthHandler,
+      authorizeEndpoint: "/authorize",
+      tokenEndpoint: "/token",
+      // Clients can register dynamically (RFC 7591) or identify with a metadata document URL (CIMD)
+      clientRegistrationEndpoint: "/register",
+      clientRegistrationTTL: CLIENT_REGISTRATION_TTL_SECONDS,
+      clientIdMetadataDocumentEnabled: true,
+      resourceMetadata: {
+        resource: `${origin}${MCP_ROUTE}`,
+        authorization_servers: [origin],
+        resource_name: "eBay API",
+      },
+      tokenExchangeCallback,
+    });
+    providers.set(origin, provider);
   }
+  return provider;
 }
 
-// Run the server
-main().catch((error) => {
-  logger.error("Fatal error", error);
-  process.exit(1);
-});
-
-// Cleanup on exit
-process.on("exit", () => {
-  logger.info("eBay API MCP Server shutting down...");
-  logger.close();
-});
-
-process.on("SIGINT", () => {
-  logger.info("Received SIGINT, shutting down gracefully...");
-  process.exit(0);
-});
-
-process.on("SIGTERM", () => {
-  logger.info("Received SIGTERM, shutting down gracefully...");
-  process.exit(0);
-});
-
-
-// Create MCP server instance
-function initServer(): McpServer {
-  return new McpServer({
-    name: "ebay-api-mcp-server",
-    version: "1.2.0",
-  });
+function isLoopback(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
 }
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.protocol === "http:" && !isLoopback(url.hostname)) {
+      url.protocol = "https:";
+      return Response.redirect(url.toString(), 308);
+    }
+    return providerFor(url.origin).fetch(request, env, ctx);
+  },
+} satisfies ExportedHandler<Env>;

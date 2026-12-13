@@ -3,17 +3,16 @@
  */
 import { type McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import axios from "axios";
 import {
-  USER_ENVIRONMENT,
   GRAPHQL_ENDPOINTS,
   GRAPHQL_SEARCH_URL,
   GRAPHQL_VALIDATION_URL,
   SUPPORTED_GRAPHQL_OPERATIONS,
 } from "../constant/constants.js";
-import { getAccessToken } from "../helper/token-manager.js";
 import { logger } from "../helper/logger.js";
-import { makeRequestWithTokenRefresh } from "../helper/http-helper.js";
+import { EbayHttpError, makeEbayRequest, toolErrorResult } from "../helper/http-helper.js";
+import { type ApiEnvironment } from "../constant/constants.js";
+import { DiscoveryUnavailableError, type EbayContext } from "../helper/ebay-context.js";
 
 const QUERY_GRAPHQL_TOOL_DESCRIPTION = `eBay GraphQL Schema Search Tool
 
@@ -93,16 +92,16 @@ CRITICAL RULES:
 /**
  * Register GraphQL tools with MCP server
  */
-export async function registerGraphQLTools(server: McpServer): Promise<void> {
-  registerQueryGraphQLTool(server);
-  registerCallGraphQLTool(server);
+export function registerGraphQLTools(server: McpServer, ctx: EbayContext): void {
+  registerQueryGraphQLTool(server, ctx);
+  registerCallGraphQLTool(server, ctx);
   registerGraphQLPrompts(server);
 }
 
 /**
  * Register a tool for querying GraphQL schema based on natural language prompts
  */
-function registerQueryGraphQLTool(server: McpServer): void {
+function registerQueryGraphQLTool(server: McpServer, ctx: EbayContext): void {
   const inputSchema = {
     prompt: z.string().describe("Natural language description of what GraphQL operation you need"),
     operationType: z.enum(["Query", "Mutation", "Both", "Schema"]).optional().describe(
@@ -122,7 +121,7 @@ function registerQueryGraphQLTool(server: McpServer): void {
     },
     async (input: any) => {
       try {
-        const token = await getAccessToken();
+        const token = ctx.getAccessToken();
 
         // Build request parameters
         const params: Record<string, string> = {
@@ -140,15 +139,15 @@ function registerQueryGraphQLTool(server: McpServer): void {
         logger.debug("Operation Type:", input.operationType ?? "Not specified (schema exploration)");
         logger.debug("=====GraphQL Schema Search Request info end===");
 
-        // Make request with automatic token refresh on 401
-        const resp = await makeRequestWithTokenRefresh({
-          method: 'GET',
+        // A 401 here raises EbayReauthError (or DiscoveryUnavailableError in sandbox)
+        const resp = await makeEbayRequest(ctx, {
+          method: "GET",
           url: GRAPHQL_SEARCH_URL,
           params,
           headers: {
             Authorization: `Bearer ${token}`,
           }
-        });
+        }, { discovery: true });
 
         // Format response with guidance
         const responseData = resp.data
@@ -180,27 +179,18 @@ function registerQueryGraphQLTool(server: McpServer): void {
       } catch (error) {
         // Log detailed error information
         logger.debug("=== GraphQL Schema Search Error Debug Info ===");
-        if (axios.isAxiosError(error)) {
-          logger.debug(`Status Code: ${error.response?.status ?? "No status"}`);
-          logger.debug(`Status Text: ${error.response?.statusText ?? "No status text"}`);
-          logger.debug(`Request Params: ${error.config?.params ? JSON.stringify(error.config.params) : "No params"}`);
-          logger.debug(`Response Headers: ${error.response?.headers ? JSON.stringify(error.response.headers, null, 2) : "No headers"}`);
-          logger.debug(`Response Data: ${error.response?.data ? (typeof error.response.data === "string" ? error.response.data : JSON.stringify(error.response.data, null, 2)) : "No data"}`);
+        if (error instanceof EbayHttpError) {
+          logger.debug(`Status Code: ${error.status}`);
+          logger.debug(`Status Text: ${error.statusText || "No status text"}`);
+          logger.debug(`Request URL: ${error.url}`);
+          logger.debug(`Response Data: ${error.data ? (typeof error.data === "string" ? error.data : JSON.stringify(error.data, null, 2)) : "No data"}`);
         } else {
           logger.debug(`Error: ${error instanceof Error ? error.message : String(error)}`);
           logger.debug(`Stack: ${error instanceof Error ? (error.stack ?? "N/A") : "N/A"}`);
         }
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: axios.isAxiosError(error)
-                ? `Error querying GraphQL schema (HTTP ${error.response?.status}): ${error.message}\nURL: ${error.config?.url}\nResponse: ${typeof error.response?.data === "string" ? error.response?.data : JSON.stringify(error.response?.data, null, 2)}`
-                : `Error querying GraphQL schema: ${error instanceof Error ? error.message : String(error)}`,
-            },
-          ],
-          isError: true,
-        };
+        return toolErrorResult(error, error instanceof EbayHttpError
+          ? `Error querying GraphQL schema (HTTP ${error.status}): ${error.message}\nURL: ${error.url}\nResponse: ${typeof error.data === "string" ? error.data : JSON.stringify(error.data, null, 2)}`
+          : `Error querying GraphQL schema: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
   );
@@ -209,7 +199,7 @@ function registerQueryGraphQLTool(server: McpServer): void {
 /**
  * Register a tool for executing GraphQL queries/mutations
  */
-function registerCallGraphQLTool(server: McpServer): void {
+function registerCallGraphQLTool(server: McpServer, ctx: EbayContext): void {
   const inputSchema = {
     query: z.string().describe("The GraphQL query or mutation string"),
     variables: z.record(z.string(), z.any()).optional().describe("Variables for the GraphQL operation"),
@@ -228,12 +218,12 @@ function registerCallGraphQLTool(server: McpServer): void {
 
         // Validate operation type based on environment
         const operationType = detectOperationType(query);
-        if (!isOperationAllowed(operationType)) {
+        if (!isOperationAllowed(ctx.apiEnv, operationType)) {
           return {
             content: [
               {
                 type: "text" as const,
-                text: `Error: ${operationType} operations are not allowed in ${USER_ENVIRONMENT} environment. Allowed operations: ${SUPPORTED_GRAPHQL_OPERATIONS[USER_ENVIRONMENT].join(", ")}`,
+                text: `Error: ${operationType} operations are not allowed in ${ctx.apiEnv} environment. Allowed operations: ${SUPPORTED_GRAPHQL_OPERATIONS[ctx.apiEnv].join(", ")}`,
               },
             ],
             isError: true,
@@ -241,28 +231,36 @@ function registerCallGraphQLTool(server: McpServer): void {
         }
 
         // Get access token for both validation and execution
-        const token = await getAccessToken();
+        const token = ctx.getAccessToken();
 
         // Step 1: Validate the query before executing
         logger.debug("=== GraphQL Query Validation ===");
         logger.debug("Query to validate:", query);
 
-        const validationResp = await makeRequestWithTokenRefresh({
-          method: 'POST',
-          url: GRAPHQL_VALIDATION_URL,
-          data: {
-            query: query.replace(/\n/g, " ").replace(/\s+/g, " ").trim()
-          },
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${token}`,
-          },
-        });
-
-        logger.debug("Validation response:", JSON.stringify(validationResp.data, null, 2));
+        let validationResp: { data: any } | undefined;
+        let notice = "";
+        try {
+          validationResp = await makeEbayRequest(ctx, {
+            method: "POST",
+            url: GRAPHQL_VALIDATION_URL,
+            data: {
+              query: query.replace(/\n/g, " ").replace(/\s+/g, " ").trim()
+            },
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+          }, { discovery: true });
+          logger.debug("Validation response:", JSON.stringify(validationResp.data, null, 2));
+        } catch (error) {
+          // Sandbox only: the production-only validation service may refuse sandbox tokens
+          if (!(error instanceof DiscoveryUnavailableError)) {throw error;}
+          logger.warn("GraphQL validation skipped: validation service unavailable for sandbox token");
+          notice = "Note: query was not pre-validated (eBay's validation service does not accept sandbox tokens).\n\n";
+        }
 
         // Check validation result
-        if (!validationResp.data.valid) {
+        if (validationResp && !validationResp.data?.valid) {
           const errors = validationResp.data.errors || [];
           const errorMessages = errors.map((err: { field?: string; message?: string; suggestion?: string }) => {
             return `Field: ${err.field || "unknown"}\nMessage: ${err.message || "unknown error"}\nSuggestion: ${err.suggestion || "Check the schema"}`;
@@ -283,16 +281,16 @@ function registerCallGraphQLTool(server: McpServer): void {
 
         // Step 2: Execute the validated query
         // Get the appropriate endpoint for current environment
-        const endpoint = GRAPHQL_ENDPOINTS[USER_ENVIRONMENT];
+        const endpoint = GRAPHQL_ENDPOINTS[ctx.apiEnv];
         // Log request details
         logger.debug("=== GraphQL Request Debug Info ===");
         logger.debug("Query:", query);
         logger.debug("Variables:", JSON.stringify(input.variables));
         logger.debug("==================================");
 
-        // Execute GraphQL request with automatic token refresh on 401
-        const resp = await makeRequestWithTokenRefresh({
-          method: 'POST',
+        // Execute GraphQL request (a 401 raises EbayReauthError)
+        const resp = await makeEbayRequest(ctx, {
+          method: "POST",
           url: endpoint,
           data: {
             query: query,
@@ -339,31 +337,27 @@ function registerCallGraphQLTool(server: McpServer): void {
           content: [
             {
               type: "text" as const,
-              text: resp.data
+              text: notice + (resp.data
                 ? typeof resp.data === "string"
                   ? resp.data
                   : JSON.stringify(resp.data, null, 2)
-                : "No response body",
+                : "No response body"),
             },
           ],
         };
       } catch (error) {
-        if (axios.isAxiosError(error)) {
-          const status = error.response?.status;
-          const statusText = error.response?.statusText;
-          const data = error.response?.data;
-          const headers = error.response?.headers;
-          const requestData = error.config?.data;
+        if (error instanceof EbayHttpError) {
+          const status = error.status;
+          const statusText = error.statusText;
+          const data = error.data;
 
           logger.debug("=== GraphQL Error Debug Info ===");
           logger.debug(`Status Code: ${status ?? "No status"}`);
-          logger.debug(`Status Text: ${statusText ?? "No status text"}`);
-          logger.debug(`Request Body: ${requestData ?? "No request body"}`);
-          logger.debug(`Response Headers: ${headers ? JSON.stringify(headers, null, 2) : "No headers"}`);
+          logger.debug(`Status Text: ${statusText || "No status text"}`);
+          logger.debug(`Request URL: ${error.url}`);
           logger.debug(`Response Data Type: ${data ? typeof data : "undefined"}`);
           logger.debug(`Response Data: ${data ? (typeof data === "string" ? data : JSON.stringify(data, null, 2)) : "No data"}`);
           logger.debug(`Error Message: ${error.message}`);
-          logger.debug(`Error Code: ${error.code ?? "No error code"}`);
           logger.debug("================================");
 
           return {
@@ -376,15 +370,7 @@ function registerCallGraphQLTool(server: McpServer): void {
             isError: true,
           };
         }
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: `Error calling GraphQL API: ${error instanceof Error ? error.message : String(error)}`,
-            },
-          ],
-          isError: true,
-        };
+        return toolErrorResult(error, `Error calling GraphQL API: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
   );
@@ -410,8 +396,8 @@ function detectOperationType(query: string): "query" | "mutation" | "unknown" {
 /**
  * Check if an operation type is allowed in the current environment
  */
-function isOperationAllowed(operationType: string): boolean {
-  const allowedOps = SUPPORTED_GRAPHQL_OPERATIONS[USER_ENVIRONMENT];
+function isOperationAllowed(apiEnv: ApiEnvironment, operationType: string): boolean {
+  const allowedOps = SUPPORTED_GRAPHQL_OPERATIONS[apiEnv];
   return allowedOps.includes(operationType.toLowerCase());
 }
 
@@ -424,7 +410,7 @@ function registerGraphQLPrompts(server: McpServer): void {
     user_input: z.string().describe("The user's original request"),
   };
 
-  logger.info("Registering GraphQL prompt: interpret_graphql_request");
+  logger.debug("Registering GraphQL prompt: interpret_graphql_request");
 
   server.registerPrompt(
     "interpret_graphql_request",
@@ -452,7 +438,7 @@ function registerGraphQLPrompts(server: McpServer): void {
     }
   );
 
-  logger.info("GraphQL prompt 'interpret_graphql_request' registered successfully");
+  logger.debug("GraphQL prompt 'interpret_graphql_request' registered successfully");
 }
 
 function analyzeGraphQLUserIntent(userInput: string): string {

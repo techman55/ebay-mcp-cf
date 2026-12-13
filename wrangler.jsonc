@@ -1,0 +1,50 @@
+// eBay API MCP server on Cloudflare Workers.
+//
+// Default (top level) = PRODUCTION eBay   ->  npx wrangler deploy
+// env.sandbox         = SANDBOX eBay      ->  npx wrangler deploy --env sandbox
+//
+// Secrets (set per environment, never in this file):
+//   EBAY_CLIENT_ID, EBAY_CLIENT_SECRET, EBAY_RUNAME, COOKIE_ENCRYPTION_KEY
+// See README.md for the commands.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ebay-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // global_fetch_strictly_public: required by the OAuth provider to accept Client ID Metadata Documents
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "account_id": "5404fe076df6f52a266a16a5916fd342",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+
+  "vars": {
+    "EBAY_API_ENV": "production",
+    // Space-separated eBay OAuth scopes users are asked to grant. Every scope must be enabled
+    // on your eBay keyset (developer.ebay.com > Application Keys > User Tokens), or eBay
+    // rejects the sign-in with invalid_scope. commerce.identity.readonly is always added.
+    // Production is read-only (GET / GraphQL query), so read-only scopes are the default.
+    "EBAY_SCOPES": "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/commerce.identity.readonly https://api.ebay.com/oauth/api_scope/sell.inventory.readonly https://api.ebay.com/oauth/api_scope/sell.account.readonly https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly https://api.ebay.com/oauth/api_scope/sell.marketing.readonly https://api.ebay.com/oauth/api_scope/sell.analytics.readonly https://api.ebay.com/oauth/api_scope/sell.finances"
+  },
+
+  "durable_objects": {
+    "bindings": [{ "name": "MCP_OBJECT", "class_name": "EbayMCP" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["EbayMCP"] }],
+
+  // OAuth clients, grants and tokens (eBay tokens are stored encrypted inside grants)
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "9ceccf7a2ae14f988aabad8c4c12b177" }],
+
+  "env": {
+    "sandbox": {
+      "name": "ebay-mcp-sandbox",
+      "vars": {
+        "EBAY_API_ENV": "sandbox",
+        "EBAY_SCOPES": "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/commerce.identity.readonly https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account https://api.ebay.com/oauth/api_scope/sell.fulfillment https://api.ebay.com/oauth/api_scope/sell.marketing https://api.ebay.com/oauth/api_scope/sell.analytics.readonly https://api.ebay.com/oauth/api_scope/sell.finances"
+      },
+      "durable_objects": {
+        "bindings": [{ "name": "MCP_OBJECT", "class_name": "EbayMCP" }]
+      },
+      "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "399ee932b895489b859e8cd613342024" }]
+    }
+  }
+}
