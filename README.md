@@ -50,12 +50,12 @@ You need a Cloudflare account and an eBay developer account with a keyset for ea
 
 eBay identifies your OAuth redirect by a **RuName** (a string like `Jane_Doe-JaneDoeA-MyApp-abcdefgh`), not a URL. The RuName's *accepted URL* is where eBay sends users back to, which must be this Worker's `/callback`.
 
-| Environment | Worker | Accepted URL / declined URL |
-|---|---|---|
-| Production | `ebay-mcp` | `https://ebay-mcp.<your-subdomain>.workers.dev/callback` |
-| Sandbox | `ebay-mcp-sandbox` | `https://ebay-mcp-sandbox.<your-subdomain>.workers.dev/callback` |
+| Environment | Worker | URL | RuName accepted URL / declined URL |
+|---|---|---|---|
+| Production | `ebay-mcp` | `https://ebay-mcp.techman.dev` (custom domain) | `https://ebay-mcp.techman.dev/callback` |
+| Sandbox | `ebay-mcp-sandbox` | `https://ebay-mcp-sandbox.techman.workers.dev` | `https://ebay-mcp-sandbox.techman.workers.dev/callback` |
 
-(For the current deployment the subdomain is `techman`, so: `https://ebay-mcp.techman.workers.dev/callback`.)
+Production is served **only** on the custom domain (`workers_dev` is off), because the RuName points at one callback host and the sign-in cookies are bound to it. To use a different domain, change `routes` in `wrangler.jsonc`; the zone must be on the same Cloudflare account, with no existing DNS record for that hostname.
 
 For **each** keyset (Production, then Sandbox):
 
@@ -115,18 +115,18 @@ openssl rand -hex 32 | npx wrangler secret put COOKIE_ENCRYPTION_KEY --env sandb
 ### 4. Deploy
 
 ```bash
-npm run deploy           # production  -> https://ebay-mcp.<subdomain>.workers.dev
-npm run deploy:sandbox   # sandbox     -> https://ebay-mcp-sandbox.<subdomain>.workers.dev
+npm run deploy           # production  -> https://ebay-mcp.techman.dev
+npm run deploy:sandbox   # sandbox     -> https://ebay-mcp-sandbox.techman.workers.dev
 ```
 
-Each environment gets its own KV namespace for OAuth data (`OAUTH_KV`). The IDs are in `wrangler.jsonc`; on a different Cloudflare account, create your own with `npx wrangler kv namespace create ebay-mcp-oauth` and swap the IDs in.
+The first production deploy creates the `ebay-mcp.techman.dev` custom domain (DNS record and certificate). The certificate can take a minute or two to issue. Each environment gets its own KV namespace for OAuth data (`OAUTH_KV`). The IDs are in `wrangler.jsonc`; on a different Cloudflare account, create your own with `npx wrangler kv namespace create ebay-mcp-oauth` and swap the IDs in.
 
 Open the Worker's root URL to check it's up. It shows the MCP URL to use.
 
 ### 5. Add it to claude.ai
 
 1. In claude.ai, go to **Settings > Connectors > Add custom connector**.
-2. Name it (for example "eBay") and enter the URL: `https://ebay-mcp.<subdomain>.workers.dev/mcp`. Use the `ebay-mcp-sandbox` URL for sandbox.
+2. Name it (for example "eBay") and enter the URL: `https://ebay-mcp.techman.dev/mcp`. For sandbox, use `https://ebay-mcp-sandbox.techman.workers.dev/mcp`.
 3. Click **Connect**. You'll see this server's approval page, then eBay's sign-in. Sign in with the eBay account you want Claude to use.
 4. Each person in your org connects with their own eBay account. Nobody shares tokens.
 
@@ -164,7 +164,7 @@ The e2e suite runs the real build through dynamic client registration, the appro
 npx @modelcontextprotocol/inspector
 ```
 
-Choose **Streamable HTTP**, enter `https://ebay-mcp-sandbox.<subdomain>.workers.dev/mcp`, and use **Open Auth Settings > Quick OAuth Flow**. Sign in with a sandbox test user (create them at developer.ebay.com > Sandbox > Users). To check isolation, connect a second Inspector in a private window as a different test user and call `call_ebay_api` on `https://apiz.ebay.com/commerce/identity/v1/user/` from each: every session returns its own username.
+Choose **Streamable HTTP**, enter `https://ebay-mcp-sandbox.techman.workers.dev/mcp`, and use **Open Auth Settings > Quick OAuth Flow**. Sign in with a sandbox test user (create them at developer.ebay.com > Sandbox > Users). To check isolation, connect a second Inspector in a private window as a different test user and call `call_ebay_api` on `https://apiz.ebay.com/commerce/identity/v1/user/` from each: every session returns its own username.
 
 ### Forcing a short token lifetime
 

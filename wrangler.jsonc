@@ -1,7 +1,7 @@
 // eBay API MCP server on Cloudflare Workers.
 //
-// Default (top level) = PRODUCTION eBay   ->  npx wrangler deploy
-// env.sandbox         = SANDBOX eBay      ->  npx wrangler deploy --env sandbox
+// Default (top level) = PRODUCTION eBay   ->  npm run deploy           (https://ebay-mcp.techman.dev)
+// env.sandbox         = SANDBOX eBay      ->  npm run deploy:sandbox   (https://ebay-mcp-sandbox.techman.workers.dev)
 //
 // Secrets (set per environment, never in this file):
 //   EBAY_CLIENT_ID, EBAY_CLIENT_SECRET, EBAY_RUNAME, COOKIE_ENCRYPTION_KEY
@@ -14,7 +14,12 @@
   // global_fetch_strictly_public: required by the OAuth provider to accept Client ID Metadata Documents
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "account_id": "5404fe076df6f52a266a16a5916fd342",
-  "workers_dev": true,
+
+  // Production is served only on the custom domain: the eBay RuName's accepted URL must be
+  // https://ebay-mcp.techman.dev/callback, and sign-in cookies are bound to one host.
+  "routes": [{ "pattern": "ebay-mcp.techman.dev", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
   "observability": { "enabled": true },
 
   "vars": {
@@ -37,6 +42,10 @@
   "env": {
     "sandbox": {
       "name": "ebay-mcp-sandbox",
+      // Sandbox lives on workers.dev: https://ebay-mcp-sandbox.techman.workers.dev
+      // (routes are inherited from the top level, so clear them here)
+      "routes": [],
+      "workers_dev": true,
       "vars": {
         "EBAY_API_ENV": "sandbox",
         "EBAY_SCOPES": "https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/commerce.identity.readonly https://api.ebay.com/oauth/api_scope/sell.inventory https://api.ebay.com/oauth/api_scope/sell.account https://api.ebay.com/oauth/api_scope/sell.fulfillment https://api.ebay.com/oauth/api_scope/sell.marketing https://api.ebay.com/oauth/api_scope/sell.analytics.readonly https://api.ebay.com/oauth/api_scope/sell.finances"

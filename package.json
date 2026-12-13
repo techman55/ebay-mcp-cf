@@ -8,7 +8,7 @@
     "test": "vitest run",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "deploy": "wrangler deploy",
+    "deploy": "wrangler deploy --env=\"\"",
     "deploy:sandbox": "wrangler deploy --env sandbox",
     "types": "wrangler types",
     "typecheck": "tsc --noEmit",
