@@ -95,10 +95,10 @@ Each environment has its own secrets. The names are the same everywhere:
 **Production** (`ebay-mcp`, the top-level config):
 
 ```bash
-npx wrangler secret put EBAY_CLIENT_ID --env=""
-npx wrangler secret put EBAY_CLIENT_SECRET --env=""
-npx wrangler secret put EBAY_RUNAME --env=""
-openssl rand -hex 32 | npx wrangler secret put COOKIE_ENCRYPTION_KEY --env=""
+npx wrangler secret put EBAY_CLIENT_ID
+npx wrangler secret put EBAY_CLIENT_SECRET
+npx wrangler secret put EBAY_RUNAME
+openssl rand -hex 32 | npx wrangler secret put COOKIE_ENCRYPTION_KEY
 ```
 
 **Sandbox** (`ebay-mcp-sandbox`):
@@ -110,7 +110,7 @@ npx wrangler secret put EBAY_RUNAME --env sandbox
 openssl rand -hex 32 | npx wrangler secret put COOKIE_ENCRYPTION_KEY --env sandbox
 ```
 
-(`--env=""` targets the top-level config explicitly and silences Wrangler's multi-environment warning.) You can also set these in the Cloudflare dashboard: Workers & Pages > the Worker > Settings > Variables and Secrets, type **Secret**.
+Without `--env`, commands target production (the top-level config); Wrangler prints a harmless warning that other environments exist. You can also set these in the Cloudflare dashboard: Workers & Pages > the Worker > Settings > Variables and Secrets, type **Secret**.
 
 ### 4. Deploy
 
