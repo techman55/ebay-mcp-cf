@@ -10,7 +10,7 @@ import {
   EbayHttpError,
 } from "../helper/http-helper.js";
 import { DiscoveryUnavailableError, EbayReauthError, REAUTH_TOOL_MESSAGE, type EbayContext } from "../helper/ebay-context.js";
-import { validateRequestParameters } from "../helper/validation-helper.js";
+import { prepareBodySchema, validateRequestParameters } from "../helper/validation-helper.js";
 import { type OpenAPIV3 } from "openapi-types";
 
 const ctx = (apiEnv: ApiEnvironment, token = "user-token"): EbayContext => ({ apiEnv, allowWrites: apiEnv === ApiEnvironment.SANDBOX, getAccessToken: () => token });
@@ -163,5 +163,63 @@ describe("EBAY_ALLOW_WRITES", () => {
     expect(allowedCallingMethods(ApiEnvironment.PRODUCTION, true)).toContain("post");
     expect(allowedGraphqlOperations(ApiEnvironment.PRODUCTION, false)).toEqual(["query"]);
     expect(allowedGraphqlOperations(ApiEnvironment.PRODUCTION, true)).toEqual(["query", "mutation"]);
+  });
+});
+
+describe("request body schemas: $refs and eBay's string-typed JSON maps", () => {
+  // Shape of eBay's Inventory API spec: Product.aspects is typed string but must be an object
+  const inventorySpec = {
+    openapi: "3.0.0",
+    info: { title: "Inventory API", version: "1" },
+    servers: [{ url: "https://api.ebay.com/sell/inventory/v1" }],
+    paths: {
+      "/inventory_item/{sku}": {
+        put: {
+          operationId: "createOrReplaceInventoryItem",
+          parameters: [{ name: "sku", in: "path", required: true, schema: { type: "string" } }],
+          requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/InventoryItem" } } } },
+        },
+      },
+    },
+    components: {
+      schemas: {
+        InventoryItem: { type: "object", properties: { condition: { type: "string" }, conditionDescription: { type: "string" }, product: { $ref: "#/components/schemas/Product" } } },
+        Product: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            aspects: { type: "string", description: "This is a collection of item specifics ... in JSON format, e.g. {\"Brand\": [\"GoPro\"]}" },
+            imageUrls: { type: "array", items: { type: "string" } },
+          },
+        },
+        Node: { type: "object", properties: { child: { $ref: "#/components/schemas/Node" } } },
+      },
+    },
+  } as unknown as OpenAPIV3.Document;
+  const url = "https://api.ebay.com/sell/inventory/v1/inventory_item/%7Bsku%7D";
+  const methods = ["get", "put"];
+
+  it("accepts item specifics as a JSON object", () => {
+    const res = validateRequestParameters(ApiEnvironment.PRODUCTION, url, inventorySpec, "PUT", {
+      urlVariables: { sku: "SKU-1" },
+      requestBody: { condition: "USED_EXCELLENT", conditionDescription: "Light wear", product: { title: "Pico W", aspects: { Brand: ["Raspberry Pi"], Model: ["Pico W"] } } },
+    }, methods);
+    expect(res).toEqual({ isValid: true, errors: [] });
+  });
+
+  it("still checks the rest of the body through the $refs", () => {
+    const res = validateRequestParameters(ApiEnvironment.PRODUCTION, url, inventorySpec, "PUT", {
+      urlVariables: { sku: "SKU-1" },
+      requestBody: { product: { title: 42, aspects: { Brand: ["x"] } } },
+    }, methods);
+    expect(res.isValid).toBe(false);
+    expect(res.errors[0]).toMatch(/Invalid request body/);
+    expect(res.errors[0]).toMatch(/title/);
+  });
+
+  it("handles recursive refs without looping", () => {
+    const out = prepareBodySchema({ $ref: "#/components/schemas/Node" }, inventorySpec) as { type: string; properties: { child: unknown } };
+    expect(out.type).toBe("object");
+    expect(out.properties.child).toEqual({}); // the self-reference is cut, not followed forever
   });
 });

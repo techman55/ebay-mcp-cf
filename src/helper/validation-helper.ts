@@ -76,7 +76,7 @@ export function validateRequestParameters(
 
   validateUrlHeaders(input.headers, operation.parameters, errors);
 
-  validateUrlRequestBody(input.requestBody, operation.requestBody, errors);
+  validateUrlRequestBody(input.requestBody, operation.requestBody, errors, openApiDoc);
 
   return { isValid: errors.length === 0, errors };
 }
@@ -286,6 +286,7 @@ export function validateUrlRequestBody(
   inputBody: Record<string, unknown> | undefined,
   operationBody: OpenAPIV3.ReferenceObject | OpenAPIV3.RequestBodyObject | undefined,
   errors: string[],
+  openApiDoc?: OpenAPIV3.Document,
 ): void {
   if (operationBody && !("$ref" in operationBody)) {
     const requestBody = operationBody;
@@ -306,11 +307,60 @@ export function validateUrlRequestBody(
       }
 
       if (schema) {
-        const validate = compileSchema(schema);
+        const validate = compileSchema(prepareBodySchema(schema, openApiDoc));
         if (!validate(inputBody)) {
           errors.push(`Invalid request body: ${errorsText(validate.errors)}`);
         }
       }
     }
   }
+}
+
+/**
+ * Make an OpenAPI request-body schema safe to validate against:
+ *
+ * - Inline local `$ref`s (`#/components/...`) from the spec, so nested schemas are checked
+ *   instead of failing as unresolved. A recursive reference becomes `{}` (accept anything).
+ * - Work around eBay spec quirks: some free-form maps are typed `string` although the API
+ *   requires a JSON object, e.g. Inventory API `Product.aspects` and `InventoryItemGroup.aspects`
+ *   (item specifics, `{"Brand": ["Apple"]}`). A string-typed field whose description says JSON
+ *   also accepts an object or array, so correct requests aren't rejected before reaching eBay.
+ */
+export function prepareBodySchema(schema: unknown, openApiDoc?: OpenAPIV3.Document): unknown {
+  const MAX_DEPTH = 64;
+  const resolving = new Set<string>();
+
+  const resolveRef = (ref: string): unknown => {
+    if (!openApiDoc || !ref.startsWith("#/")) {return undefined;}
+    return ref.slice(2).split("/")
+      .map(part => part.replace(/~1/g, "/").replace(/~0/g, "~"))
+      .reduce<unknown>((node, key) => (node && typeof node === "object" ? (node as Record<string, unknown>)[key] : undefined), openApiDoc);
+  };
+
+  const walk = (node: unknown, depth: number): unknown => {
+    if (Array.isArray(node)) {return node.map(item => walk(item, depth + 1));}
+    if (!node || typeof node !== "object" || depth > MAX_DEPTH) {return depth > MAX_DEPTH ? {} : node;}
+    const obj = node as Record<string, unknown>;
+
+    if (typeof obj.$ref === "string") {
+      const ref = obj.$ref;
+      const target = resolving.has(ref) ? undefined : resolveRef(ref);
+      if (target === undefined) {return {};}
+      resolving.add(ref);
+      const resolved = walk(target, depth + 1);
+      resolving.delete(ref);
+      return resolved;
+    }
+
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(obj)) {
+      out[key] = key === "example" || key === "examples" ? value : walk(value, depth + 1);
+    }
+    if (out.type === "string" && typeof out.description === "string" && /\bjson\b/i.test(out.description)) {
+      out.type = ["string", "object", "array"];
+    }
+    return out;
+  };
+
+  return walk(schema, 0);
 }
